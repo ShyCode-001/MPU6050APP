@@ -6,8 +6,9 @@
 #include <algorithm>
 #include <cmath>
 
-TrajectoryView::TrajectoryView(QWidget* parent) : QOpenGLWidget(parent) {
+TrajectoryView::TrajectoryView(QWidget* parent) : QWidget(parent) {
   setMouseTracking(true);
+  setAttribute(Qt::WA_OpaquePaintEvent);
   setMinimumSize(420, 360);
 }
 
@@ -76,7 +77,7 @@ void TrajectoryView::computeProjection(Projection& pr, const QRectF& area) const
   pr.panv = panv_;
 }
 
-void TrajectoryView::paintGL() {
+void TrajectoryView::paintEvent(QPaintEvent*) {
   QPainter g(this);
   g.setRenderHint(QPainter::Antialiasing);
   g.fillRect(rect(), QColor(0x17, 0x1b, 0x21));

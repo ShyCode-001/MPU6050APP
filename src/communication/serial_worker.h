@@ -47,4 +47,5 @@ class SerialWorker : public QObject {
   QByteArray pending_;
   bool saw_binary_ = false;
   QByteArray text_acc_;
+  bool opening_ = false;  // true while start() is inside QSerialPort::open()
 };

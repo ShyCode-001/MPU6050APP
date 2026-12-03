@@ -4,13 +4,16 @@
 // trajectory rate). Equal axis scaling; free orbit rotation + wheel zoom in 3D
 // mode; XY/XZ/YZ plane modes; unit toggle m/cm; invalid intervals are drawn as
 // broken gray segments, never as valid positioning.
-#include <QOpenGLWidget>
+// Plain QWidget with QPainter software rendering: a QOpenGLWidget crashed
+// reproducibly under xcb/XWayland (GL context race) on the target workstation,
+// and nothing here needs hardware GL.
 #include <QPoint>
+#include <QWidget>
 #include <vector>
 
 #include "navigation/nav_worker.h"
 
-class TrajectoryView : public QOpenGLWidget {
+class TrajectoryView : public QWidget {
   Q_OBJECT
  public:
   enum class Plane { View3D, XY, XZ, YZ };
@@ -22,7 +25,7 @@ class TrajectoryView : public QOpenGLWidget {
   void setUseCm(bool cm);
 
  protected:
-  void paintGL() override;
+  void paintEvent(QPaintEvent*) override;
   void mousePressEvent(QMouseEvent* e) override;
   void mouseMoveEvent(QMouseEvent* e) override;
   void mouseReleaseEvent(QMouseEvent* e) override;

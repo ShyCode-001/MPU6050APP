@@ -29,7 +29,7 @@ target_link_libraries(test_protocol PRIVATE mpu_nav)
 add_executable(test_nav tests/test_nav.cpp)
 target_link_libraries(test_nav PRIVATE mpu_nav)
 
-find_package(Qt6 COMPONENTS Widgets SerialPort OpenGLWidgets)
+find_package(Qt6 COMPONENTS Widgets SerialPort)
 if(Qt6_FOUND)
   set(CMAKE_AUTOMOC ON)
   add_executable(MPU6050APP
@@ -45,7 +45,7 @@ if(Qt6_FOUND)
   )
   target_include_directories(MPU6050APP PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(MPU6050APP PRIVATE mpu_nav
-    Qt6::Widgets Qt6::SerialPort Qt6::OpenGLWidgets)
+    Qt6::Widgets Qt6::SerialPort)
 else()
   message(WARNING "Qt6 (Widgets/SerialPort/OpenGLWidgets) not found: GUI target disabled, CLI targets still built.")
 endif()

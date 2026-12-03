@@ -18,11 +18,15 @@ void SerialWorker::start(const SerialConfig& cfg) {
   pending_.clear();
   saw_binary_ = false;
   text_acc_.clear();
-  if (!port_->open(QIODevice::ReadOnly)) {
-    emit errorText(QStringLiteral("串口打开失败 %1: %2")
-                       .arg(cfg.port_name, port_->errorString()));
+  opening_ = true;  // onError may fire synchronously inside open(); it must not clear port_
+  const bool ok = port_->open(QIODevice::ReadOnly);
+  opening_ = false;
+  if (!ok) {
+    const QString err = port_ ? port_->errorString() : QStringLiteral("端口对象不可用");
+    port_->close();
     port_->deleteLater();
     port_ = nullptr;
+    emit errorText(QStringLiteral("串口打开失败 %1: %2").arg(cfg.port_name, err));
     return;
   }
   emit opened(cfg.port_name);
@@ -44,9 +48,11 @@ void SerialWorker::sendCommand(const QString& cmd) {
 
 void SerialWorker::onError(QSerialPort::SerialPortError e) {
   if (e == QSerialPort::NoError) return;
+  if (opening_) return;  // start() owns open-failure handling; port_ must stay valid
   if (e == QSerialPort::ResourceError || e == QSerialPort::DeviceNotFoundError ||
       e == QSerialPort::PermissionError || e == QSerialPort::OpenError) {
-    emit errorText(QStringLiteral("串口错误: %1").arg(port_ ? port_->errorString() : QString()));
+    const QString msg = port_ ? port_->errorString() : QString();
+    emit errorText(QStringLiteral("串口错误: %1").arg(msg));
     stop();
   }
 }
