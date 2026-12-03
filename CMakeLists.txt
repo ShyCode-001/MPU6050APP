@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(MPU6050APP_reference LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+add_executable(replay tools/replay.cpp)
+target_include_directories(replay PRIVATE core)
+target_link_libraries(replay PRIVATE Eigen3::Eigen)
