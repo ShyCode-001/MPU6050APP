@@ -1,0 +1,113 @@
+#pragma once
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+namespace mpu {
+using V3=Eigen::Vector3d; using M3=Eigen::Matrix3d;
+using V15=Eigen::Matrix<double,15,1>; using M15=Eigen::Matrix<double,15,15>;
+using H3=Eigen::Matrix<double,3,15>;
+inline M3 skew(const V3& x){ M3 m; m<<0,-x.z(),x.y(),x.z(),0,-x.x(),-x.y(),x.x(),0; return m; }
+inline M3 expSO3(const V3& x){double n=x.norm(); if(n<1e-12)return M3::Identity()+skew(x);return Eigen::AngleAxisd(n,x/n).toRotationMatrix();}
+struct Config {
+ double g=9.80665, nominalDt=.002, sigA=.075, sigG=.006, sigBa=.0002, sigBg=.0005;
+ double shoeA=.075,shoeG=.006,shoeThreshold=15,window=.2,minSpan=.19,confirm=.16;
+ double initSec=1.,zuptPeriod=.01,auxPeriod=.05,auxWindow=.05,gate=7.815;
+ double rZupt=.02*.02,rZaru=.01*.01,rGravity=.15*.15;
+ double maxDt=.1,posSigmaMax=1.;
+ V3 scale=V3::Ones(),offset=V3::Zero(); // a_cal = scale.cwiseProduct(a_raw) + offset
+ static Config rectangleReference(){Config c;c.scale=V3(1.00592959,.99850965,.98512862);c.offset=V3(-.28288043,-.04802748,.03373420);return c;}
+};
+// Timestamps must already be unwrapped, monotonically increasing, in microseconds.
+struct Sample {uint64_t ts=0; V3 a=V3::Zero(),w=V3::Zero();};
+struct Output {
+ bool initialized=false,valid=false,stationary=false; double t=0,score=0,sigma=0;
+ V3 p=V3::Zero(),v=V3::Zero(),ba=V3::Zero(),bg=V3::Zero(),lin=V3::Zero();
+ Eigen::Quaterniond q=Eigen::Quaterniond::Identity();
+ int accepted[3]={0,0,0},rejected[3]={0,0,0};
+};
+class Navigator {
+ struct Row {double t; V3 a,w; bool stationary=false;};
+ Config c; bool haveOrigin=false,ready=false,invalid=false,havePrev=false;
+ uint64_t origin=0,lastTs=0; std::vector<Row> init; std::deque<Row> hist;
+ double quietStart=-1,lastZ=-100,lastAux=-100,score=0; bool stationary=false;
+ V3 p=V3::Zero(),v=V3::Zero(),ba=V3::Zero(),bg=V3::Zero(),bg0=V3::Zero();
+ M3 R=M3::Identity(); M15 P=M15::Zero(); Row prev{}; Output last;
+ int counts[3]={0,0,0},rejects[3]={0,0,0};
+ void detect(Row row){
+  hist.push_back(row); while(hist.size()>1 && hist.front().t<row.t-c.window)hist.pop_front();
+  V3 mean=V3::Zero(); double sq=0,w2=0; for(const auto& z:hist){mean+=z.a;sq+=z.a.squaredNorm();w2+=(z.w-bg0).squaredNorm();}
+  double n=double(hist.size()); mean/=n; double var=std::max(0.,sq/n-mean.squaredNorm());
+  score=(var+std::pow(mean.norm()-c.g,2))/(c.shoeA*c.shoeA)+w2/n/(c.shoeG*c.shoeG);
+  bool quiet=score<c.shoeThreshold && row.t-hist.front().t>c.minSpan;
+  if(quiet){if(quietStart<0)quietStart=row.t;stationary=row.t-quietStart>=c.confirm;}
+  else {quietStart=-1;stationary=false;} hist.back().stationary=stationary;
+ }
+ void initialize(){
+  V3 am=V3::Zero(); bg0.setZero(); for(const auto& z:init){am+=z.a;bg0+=z.w;} am/=double(init.size());bg0/=double(init.size());
+  if(am.norm()<1e-6)throw std::runtime_error("invalid initial acceleration");
+  bg=bg0;ba=am*(1-c.g/am.norm()); V3 u=am.normalized(); V3 axis=u.cross(V3::UnitZ());
+  if(axis.norm()>1e-12)R=expSO3(axis.normalized()*std::atan2(axis.norm(),u.z()));
+  else R=u.z()>0?M3::Identity().eval():Eigen::AngleAxisd(std::acos(-1.),V3::UnitX()).toRotationMatrix();
+  P.diagonal()<<1e-6,1e-6,1e-6,.005*.005,.005*.005,.005*.005,.005*.005,.005*.005,.05*.05,.05*.05,.05*.05,.05*.05,.005*.005,.005*.005,.005*.005;
+  // Warm up the detector using only already collected initialization samples; no integration.
+  for(const auto& z:init)detect(z);init.clear();ready=true;
+ }
+ void propagate(const Row& z){
+  const double dt=z.t-prev.t; V3 f0=prev.a-ba,f1=z.a-ba,wm=.5*(prev.w+z.w)-bg;
+  M3 Rm=R*expSO3(wm*dt*.5),Rn=R*expSO3(wm*dt);
+  V3 aw=.5*(R*f0+Rn*f1)-c.g*V3::UnitZ();p+=v*dt+.5*aw*dt*dt;v+=aw*dt;R=Rn;
+  M15 F=M15::Zero(),A=M15::Zero(),I=M15::Identity();
+  F.block<3,3>(0,3)=M3::Identity();F.block<3,3>(3,6)=-Rm*skew(.5*(f0+f1));F.block<3,3>(3,9)=-Rm;
+  F.block<3,3>(6,6)=-skew(wm);F.block<3,3>(6,12)=-M3::Identity();
+  double gap=std::max(0.,dt-c.nominalDt-.00001);
+  A.block<3,3>(3,3)=M3::Identity()*(c.sigA*c.sigA*c.nominalDt+gap*gap/dt);
+  A.block<3,3>(6,6)=M3::Identity()*(c.sigG*c.sigG*c.nominalDt+.01*gap*gap/dt);
+  A.block<3,3>(9,9)=M3::Identity()*c.sigBa*c.sigBa; A.block<3,3>(12,12)=M3::Identity()*c.sigBg*c.sigBg;
+  M15 F2=F*F,Phi=I+F*dt+.5*F2*dt*dt,Ah=I+F*dt*.5+.125*F2*dt*dt;
+  M15 Q=dt/6*(A+4*Ah*A*Ah.transpose()+Phi*A*Phi.transpose());
+  P=(Phi*P*Phi.transpose()+Q).eval();P=(.5*(P+P.transpose())).eval();
+ }
+ void update(const V3& y,const H3& H,double var,int i,bool gated){
+  Eigen::Matrix<double,15,3> PH=P*H.transpose(); M3 S=H*PH+var*M3::Identity(); Eigen::LDLT<M3> l(S);
+  if(l.info()!=Eigen::Success || !l.isPositive()){invalid=true;rejects[i]++;return;}
+  double nis=y.dot(l.solve(y));if(!std::isfinite(nis)||nis<0||(gated&&nis>c.gate)){rejects[i]++;return;}
+  Eigen::Matrix<double,15,3> K=l.solve(PH.transpose()).transpose(); V15 dx=K*y;
+  M15 A=M15::Identity()-K*H;P=(A*P*A.transpose()+var*K*K.transpose()).eval();
+  p+=dx.segment<3>(0);v+=dx.segment<3>(3);R=R*expSO3(dx.segment<3>(6));ba+=dx.segment<3>(9);bg+=dx.segment<3>(12);
+  M15 J=M15::Identity();J.block<3,3>(6,6)-=.5*skew(dx.segment<3>(6));P=(J*P*J.transpose()).eval();P=(.5*(P+P.transpose())).eval();counts[i]++;
+ }
+public:
+ explicit Navigator(Config cfg=Config{}):c(cfg){}
+ void reset(){*this=Navigator(c);}
+ // A corrupt/saturated frame or major gap ends the valid navigation interval; only explicit reset restarts.
+ void invalidate(){invalid=true;last.valid=false;}
+ Output push(const Sample& s){
+  if(invalid)return last;
+  if(!s.a.allFinite()||!s.w.allFinite()){invalidate();return last;}
+  if(haveOrigin&&s.ts<=lastTs)return last; // caller logs duplicates/out-of-order; never integrate twice
+  if(haveOrigin && double(s.ts-lastTs)*1e-6>c.maxDt){invalidate();return last;}
+  if(!haveOrigin){origin=s.ts;haveOrigin=true;}lastTs=s.ts;
+  Row z{double(s.ts-origin)*1e-6,c.scale.cwiseProduct(s.a)+c.offset,s.w,false};
+  if(!ready){if(z.t<c.initSec){init.push_back(z);last.t=z.t;return last;} if(init.size()<2){invalidate();return last;}initialize();}
+  if(havePrev)propagate(z); // first post-init frame is priming only, but can receive observations
+  detect(z);
+  if(stationary){
+   if(z.t-lastZ>=c.zuptPeriod-1e-9){H3 H=H3::Zero();H.block<3,3>(0,3)=M3::Identity();update(-v,H,c.rZupt,0,false);lastZ=z.t;}
+   if(z.t-lastAux>=c.auxPeriod-1e-9){V3 am=V3::Zero(),wm=V3::Zero();int n=0;bool all=true;
+    for(const auto& r:hist)if(r.t>=z.t-c.auxWindow){am+=r.a;wm+=r.w;n++;all=all&&r.stationary;}
+    if(n&&all){am/=n;wm/=n;H3 H=H3::Zero();H.block<3,3>(0,12)=M3::Identity();update(wm-bg,H,c.rZaru,1,true);
+     V3 u=R.transpose()*(c.g*V3::UnitZ());H.setZero();H.block<3,3>(0,6)=skew(u);H.block<3,3>(0,9)=M3::Identity();update(am-u-ba,H,c.rGravity,2,true);lastAux=z.t;}
+   }
+  }
+  prev=z;havePrev=true;Output o;o.initialized=true;o.t=z.t;o.stationary=stationary;o.score=score;o.p=p;o.v=v;o.ba=ba;o.bg=bg;o.lin=R*(z.a-ba)-c.g*V3::UnitZ();o.q=Eigen::Quaterniond(R).normalized();
+  double pmax=P.diagonal().head<3>().maxCoeff();o.sigma=std::sqrt(std::max(0.,pmax));o.valid=!invalid&&p.allFinite()&&v.allFinite()&&R.allFinite()&&P.allFinite()&&P.diagonal().minCoeff()>=0&&o.sigma<c.posSigmaMax;
+  for(int i=0;i<3;i++){o.accepted[i]=counts[i];o.rejected[i]=rejects[i];}last=o;return o;
+ }
+};
+} // namespace mpu

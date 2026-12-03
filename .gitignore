@@ -1,0 +1,51 @@
+# ---- build artifacts ----
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.so
+*.so.*
+*.a
+*.dylib
+*.dll
+*.exe
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+.qtc_clangd/
+.qtcreator/
+install_manifest.txt
+
+# ---- raw experiment data (local only, never publish) ----
+reference/*.csv
+reference/*.npz
+*.bag
+
+# ---- generated outputs ----
+out.csv
+nav_session_*.csv
+
+# ---- IDE / editor ----
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ---- credentials / secrets (never commit) ----
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+credentials*.json
+*_token*
+.git-credentials
+
+# ---- OS junk ----
+.DS_Store
+Thumbs.db
