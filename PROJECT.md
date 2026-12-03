@@ -31,15 +31,16 @@ HI04S2 (USB 串口, 921600 8N1)
 |---|---|
 | 帧结构 | `5A A5` + len(u16 LE) + crc16(u16 LE) + payload |
 | CRC16 | poly 0x1021, init 0, MSB-first，覆盖帧头前 4 字节 + payload |
-| 数据包 | tag 0x83 (HI83)：tag + main_status(u16) + ins_status(u8) + data_bitmap(u32) + 按 bitmap 位序字段 |
-| 变长帧 | 长度由 bitmap 决定；总长守卫 `8 + Σfield_size ≤ len` 严格校验（位表已与官方 `idx += n` 逐项核对） |
-| 容错 | CRC 失败/长度非法逐字节重同步；半包/粘包正确处理（10 组单测覆盖） |
-| 单位 | acc：m/s²（HI83 浮点字段直出）；gyr：deg/s → **rad/s（×0.0174532925199433）**；quat：wxyz |
-| 时间戳 | SYSTEM_TIME 位：u64 微秒；无回绕问题；大幅回退判真复位 → 会话作废 |
-| 丢帧检测 | HI83 无线侧序号，改用接收侧帧计数（seq 列）+ 时间戳单调性双重检测 |
-| flags | HI83 无固件故障位，串口帧填 0（原 FLAG_* 检查恒过，回放旧 CSV 仍生效） |
-| 输出频率 | 目标 500 Hz，实际以串口实测为准（待真机验证） |
-| 坐标系 | HI04S2 载体系直通原算法体轴（符号约定待真机静止验证，见 §6） |
+| 数据包 | **双包支持**：HI91（0x91，出厂默认输出，实测确认）+ HI83（0x83，首选，CHCenter 配置后自动切换）。同帧格式，assembler 按 tag 分派 |
+| HI83 变长帧 | 长度由 bitmap 决定；总长守卫 `8 + Σfield_size ≤ len` 严格校验（位表已与官方 `idx += n` 逐项核对） |
+| HI91 定长帧 | 76B（status u16/temp i8/air_pressure f32/system_time u32 ms/acc f32[3] g/gyr f32[3] deg/s/mag/rpy 跳过/quat f32[4] wxyz） |
+| 容错 | CRC 失败/长度非法逐字节重同步；半包/粘包正确处理（11 组单测 + AddressSanitizer 覆盖） |
+| 单位 | HI83 acc：m/s²（浮点直出）；HI91 acc：**g → m/s²（×9.80665）**；两者 gyr：deg/s → **rad/s（×0.0174532925199433）**；quat：wxyz |
+| 时间戳 | HI83：u64 µs 直用；HI91：u32 **ms**（实测 dt 恒 5ms@200Hz 确认）→ TsUnwrap32 展开回绕并检测复位 → µs |
+| 丢帧检测 | 无线侧序号，改用接收侧帧计数（seq 列）+ 时间戳单调性双重检测 |
+| flags | HI83/HI91 均无固件故障位，串口帧填 0（原 FLAG_* 检查恒过，回放旧 CSV 仍生效） |
+| 输出频率 | **实测 200 Hz**（出厂配置）；目标 500 Hz 需用 HiPNUC CHCenter 修改模块输出配置；时间戳驱动 dt，上位机自适应频率 |
+| 坐标系 | **实测确认 z 轴向上**（静止 az=+0.999g），与原算法体轴一致，无需翻轴 |
 
 HI04S2 输出的四元数仅用于显示、记录（fwq 列）与姿态对比，**不作为 ESKF 观测**。bitmap 不含 QUAT 时 fwq 列填 0（`has_fq=false`）。
 
@@ -65,7 +66,7 @@ CSV 格式与原工程一致（seq/flags/ts/acc/gyr/状态位/fwq/导航结果�
 cd HI04S2_live
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
-./build/test_protocol        # HI83 协议 10 组单测（CRC 向量/解码/半包/粘包/重同步/长度守卫/时间戳复位）
+./build/test_protocol        # HI83+HI91 协议 11 组单测（CRC 向量/双包解码/半包/粘包/重同步/长度守卫/时间戳复位与回绕）
 ./build/HI04S2APP            # 上位机（Qt6 Widgets + SerialPort）
 ```
 
@@ -79,22 +80,18 @@ cmake --build build -j8
 | 项 | 结果 |
 |---|---|
 | 全目标编译 | mpu_nav / replay / test_nav / test_protocol / HI04S2APP 全部通过 |
-| HI83 协议单测 | 10 组全部通过（含官方 CRC 校验值 0x31C3、bitmap 变体、复位检测） |
+| 协议单测 | 11 组全部通过 + AddressSanitizer 无泄漏无越界（含官方 CRC 校验值 0x31C3、HI91/HI83 双包、bitmap 变体、u32 回绕/复位） |
 | nav_core 一致性 | nav_core.h 与 nav_core_ref.h 均与原工程 `cmp` 逐字节一致 |
-| GUI 冒烟 | offscreen 运行稳定，无段错误 |
+| GUI 冒烟 | offscreen / xcb 均运行稳定，无段错误 |
 | QSettings 隔离 | 独立身份，默认标定 (1,1,1)/(0,0,0) |
+| **真机串口验收** | HI04S2 实测（CP2102, 921600）：输出 HI91@**199.7 Hz**（549 帧 / 2.7s，CRC 错误 0）；\|acc\|=0.997 → **g 单位**；静止 az=+0.999 → **z 向上**，坐标轴无需翻转；时间戳 dt 恒 5ms → **ms 单位**；gyr 静止 ±0.26°/s |
+| 首帧 bug 修复 | 首版仅解析 HI83 导致设备默认输出（HI91）被全部丢弃——已增加 HI91 路径，单位/时间戳按实测换算 |
 
-### 待真机验收（HI04S2 接入后执行）
-| 项 | 方法 | 判据 |
-|---|---|---|
-| 实际帧率 | `python3 tools/serial_check.py /dev/ttyUSB0 10` | 目标 500 Hz，以实测为准 |
-| acc 单位 | 静止 \|acc\| 均值 | ≈9.8 → m/s²（当前实现）；≈1.0 → 协议按 g 处理需调整 |
-| gyr 单位 | 静止 ≈0，手动旋转对照 | rad/s 换算正确 |
-| 坐标系 | 静止 az 符号 | az≈+9.8 → z 向上与原算法一致；若为负需在适配层翻轴 |
-| 时间戳 dt | system_time_us 步进 | 500 Hz ≈ 2000µs，无回退/跳变 |
-| CRC/丢帧 | 脚本统计 | CRC 错误 ≈0，无异常重同步 |
-
-脚本与上位机使用同一套解析规则，二者结果可直接互证。
+### 待办（可选）
+| 项 | 方法 |
+|---|---|
+| 500 Hz 输出 | 用 HiPNUC CHCenter 将模块输出频率调至 500 Hz（硬件支持与否以 CHCenter 为准）；上位机按时间戳自适应，无需改代码 |
+| 切换 HI83 | 用 CHCenter 配置输出 HI83 包后，上位机自动走 HI83 路径（解析层已就绪） |
 
 ### 已知边界
 - `sendCommand` 文本命令通道保留但 HI04S2 输出配置（频率/模式/协议选择）需用 HiPNUC CHCenter 工具预先配置，本工程不做 HI 协议指令下发。

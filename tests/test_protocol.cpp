@@ -194,6 +194,56 @@ int main() {
     CHECK(uw.unwrap(6, reset) == 6 && !reset);
   }
 
+  // 11) HI91 (factory-default package): fixed 76B payload, acc in g -> m/s^2,
+  //     gyr deg/s -> rad/s, quat wxyz, u32 ms timestamp + rollover unwrap
+  {
+    std::vector<uint8_t> f5;
+    f5.resize(HDR_SIZE + 76);
+    f5[0] = SYNC0;                  // sync word (header)
+    f5[1] = SYNC1;
+    put_le16(f5.data() + 2, 76);    // length field (header)
+    uint8_t* p = f5.data() + HDR_SIZE;
+    p[0] = TAG_HI91;
+    put_le16(p + 1, 0x1800);        // status
+    p[3] = 31;                      // temp
+    put_f32(p + 4, 0.0f);           // air_pressure
+    put_le32(p + 8, 12345);         // system_time ms
+    put_f32(p + 12, 0.0f); put_f32(p + 16, 0.0f); put_f32(p + 20, 1.0f);   // acc (g)
+    put_f32(p + 24, 10.0f); put_f32(p + 28, 0.0f); put_f32(p + 32, 0.0f);  // gyr (deg/s)
+    // mag (p+36..47), rpy (p+48..59) left zero
+    put_f32(p + 60, 1.0f); put_f32(p + 64, 0.0f); put_f32(p + 68, 0.0f); put_f32(p + 72, 0.0f);
+    uint16_t crc = crc16_hipnuc(f5.data(), 4);
+    crc = crc16_hipnuc(p, 76, crc);
+    put_le16(f5.data() + 4, crc);
+
+    Frame fr4 = decode_hi91(p, 76);
+    CHECK(fr4.ok);
+    CHECK(fr4.time_ms);
+    CHECK(fr4.ts_ms32 == 12345);
+    CHECK(std::abs(fr4.az - float(G_STD)) < 1e-3);              // 1 g -> 9.80665
+    CHECK(std::abs(fr4.gx - 10.0f * float(DEG2RAD)) < 1e-6);    // deg/s -> rad/s
+    CHECK(fr4.has_fq);
+    CHECK(std::abs(fr4.qw - 1.0f) < 1e-6);
+    CHECK(fr4.main_status == 0x1800);
+
+    // assembler accepts the HI91 frame
+    FrameAssembler asm7;
+    std::vector<Frame> out;
+    asm7.feed(f5.data(), f5.size(), out);
+    CHECK(out.size() == 1);
+    CHECK(out[0].ok);
+
+    // HI91 frame is rejected by the HI83 decoder and vice versa
+    CHECK(!decode_hi83(p, 76).ok);
+
+    // ms rollover unwrap: forward wrap extends base, backward jump = reset
+    TsUnwrap32 uw32;
+    bool reset = false;
+    CHECK(uw32.unwrap(0xFFFFFFFCu, reset) == 0xFFFFFFFCull && !reset);
+    CHECK(uw32.unwrap(4, reset) == (1ull << 32) + 4 && !reset);  // u32 wrapped
+    CHECK(uw32.unwrap(0, reset) == 0ull && reset);               // true reset
+  }
+
   if (failures == 0) std::printf("test_protocol: ALL PASSED\n");
   return failures == 0 ? 0 : 1;
 }

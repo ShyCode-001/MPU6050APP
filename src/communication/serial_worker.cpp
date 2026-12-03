@@ -15,6 +15,7 @@ void SerialWorker::start(const SerialConfig& cfg) {
   connect(port_, &QSerialPort::errorOccurred, this, &SerialWorker::onError);
   assembler_.clear();
   unwrapper_.reset();
+  unwrap_ms_.reset();
   pending_.clear();
   saw_binary_ = false;
   text_acc_.clear();
@@ -95,7 +96,11 @@ void SerialWorker::onReadyRead() {
   for (const auto& fr : frames) {
     FrameData f;
     bool reset = false;
-    f.ts_us = unwrapper_.unwrap(fr.ts_us, reset);
+    if (fr.time_ms) {  // HI91: u32 ms counter, unwrap rollover then scale
+      f.ts_us = unwrap_ms_.unwrap(fr.ts_ms32, reset) * 1000ull;
+    } else {           // HI83: u64 us
+      f.ts_us = unwrapper_.unwrap(fr.ts_us, reset);
+    }
     f.ts_reset = reset;
     f.seq = fr.seq;
     f.flags = 0;  // HI83 carries no firmware fault bits

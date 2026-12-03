@@ -30,6 +30,7 @@ constexpr size_t   HDR_SIZE    = 6;
 constexpr uint8_t  SYNC0       = 0x5A;
 constexpr uint8_t  SYNC1       = 0xA5;
 constexpr uint8_t  TAG_HI83    = 0x83;
+constexpr uint8_t  TAG_HI91    = 0x91;  // IMUSOL float package (HI04S2 factory default)
 
 inline uint16_t crc16_hipnuc(const uint8_t* data, size_t n, uint16_t init = 0) {
   uint16_t crc = init;
@@ -111,20 +112,79 @@ inline size_t hi83_field_size_bits(uint32_t bitmap) {
 }
 
 struct Frame {
-  uint64_t ts_us = 0;  // sensor system_time_us
-  uint16_t seq = 0;    // receiver-side frame counter (HI83 has no wire seq)
-  uint16_t flags = 0;  // 0: HI83 carries no firmware fault bits
+  uint64_t ts_us = 0;  // sensor system_time_us (HI83) or unwrapped ms*1000 (HI91)
+  uint16_t seq = 0;    // receiver-side frame counter (neither tag carries a wire seq)
+  uint16_t flags = 0;  // 0: neither HI83 nor HI91 carries firmware fault bits
   float ax = 0, ay = 0, az = 0;          // m/s^2
   float gx = 0, gy = 0, gz = 0;          // rad/s (converted from deg/s)
   float qw = 0, qx = 0, qy = 0, qz = 0;  // wxyz
   bool has_fq = false;
-  uint32_t bitmap = 0;
-  uint16_t main_status = 0;
+  uint32_t bitmap = 0;       // HI83 only; 0 for HI91
+  uint16_t main_status = 0;  // HI91: status field
   uint8_t  ins_status = 0;
+  uint32_t ts_ms32 = 0;   // HI91 raw u32 ms timestamp (pre-unwrap)
+  bool time_ms = false;   // true: timestamp is a u32 ms counter needing TsUnwrap32
   bool ok = false;
 };
 
 constexpr double DEG2RAD = 0.0174532925199433;
+constexpr double G_STD = 9.80665;  // HI91 acc unit: g (SDK dumps it *GRAVITY)
+
+// Tag 0x91 (HI91/IMUSOL): fixed 76-byte payload, preferred package of the
+// HI04S2 as shipped (measured on-device: 200 Hz, |acc| 0.997 g, az up,
+// system_time step exactly 5 ms). Layout per the HiPNUC SDK hi91_t:
+//   tag u8, status u16, temp i8, air_pressure f32, system_time u32 (ms),
+//   acc f32[3] (g), gyr f32[3] (deg/s), mag f32[3], rpy f32[3] (deg),
+//   quat f32[4] (wxyz). mag/rpy are unused here (six-axis navigation).
+inline Frame decode_hi91(const uint8_t* p, size_t len) {
+  constexpr size_t HI91_LEN = 1 + 2 + 1 + 4 + 4 + 12 + 12 + 12 + 12 + 16;  // 76
+  Frame fr;
+  if (len < HI91_LEN || p[0] != TAG_HI91) return fr;
+  fr.main_status = le_u16(p + 1);
+  uint32_t ts_ms = le_u32(p + 8);
+  const float* acc = reinterpret_cast<const float*>(p + 12);
+  const float* gyr = reinterpret_cast<const float*>(p + 24);
+  const float* quat = reinterpret_cast<const float*>(p + 60);
+  fr.ax = acc[0] * float(G_STD);
+  fr.ay = acc[1] * float(G_STD);
+  fr.az = acc[2] * float(G_STD);
+  fr.gx = gyr[0] * float(DEG2RAD);
+  fr.gy = gyr[1] * float(DEG2RAD);
+  fr.gz = gyr[2] * float(DEG2RAD);
+  fr.qw = quat[0]; fr.qx = quat[1]; fr.qy = quat[2]; fr.qz = quat[3];
+  fr.has_fq = true;
+  fr.ts_ms32 = ts_ms;
+  fr.time_ms = true;
+  fr.ok = true;
+  return fr;
+}
+
+// Unwraps a u32 millisecond timestamp into a monotonically increasing u64
+// (forward rollover extends the base; a large backward jump is a true sensor
+// reset and reports reset=true so the session is invalidated).
+class TsUnwrap32 {
+ public:
+  uint64_t unwrap(uint32_t ts32, bool& reset) {
+    reset = false;
+    if (!have_) { have_ = true; prev32_ = ts32; return base_ + ts32; }
+    uint32_t fwd = ts32 - prev32_;  // mod 2^32
+    if (fwd < 0x80000000u) {
+      if (ts32 < prev32_) base_ += 1ull << 32;
+      prev32_ = ts32;
+      return base_ + ts32;
+    }
+    reset = true;
+    base_ = 0;
+    prev32_ = ts32;
+    return ts32;
+  }
+  void reset() { have_ = false; base_ = 0; }
+
+ private:
+  bool have_ = false;
+  uint32_t prev32_ = 0;
+  uint64_t base_ = 0;
+};
 
 // Parse the HI83 payload (p[0] == TAG_HI83, len = payload length).
 // Returns ok=false if the tag is not HI83 or the bitmap does not fit.
@@ -217,8 +277,10 @@ class FrameAssembler {
       uint16_t crc = crc16_hipnuc(f, 4);
       crc = crc16_hipnuc(f + HDR_SIZE, plen, crc);
       if (crc != crc_expect) { ++pos; continue; }                // bad CRC: resync
-      Frame fr = decode_hi83(f + HDR_SIZE, plen);
-      if (!fr.ok) { ++pos; continue; }
+      const uint8_t tag = f[HDR_SIZE];
+      Frame fr = (tag == TAG_HI91) ? decode_hi91(f + HDR_SIZE, plen)
+                                   : decode_hi83(f + HDR_SIZE, plen);
+      if (!fr.ok) { ++pos; continue; }  // neither HI83 nor HI91: skip packet
       fr.seq = ++seq_;
       out.push_back(fr);
       pos += total;

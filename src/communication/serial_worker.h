@@ -44,7 +44,8 @@ class SerialWorker : public QObject {
 
   QSerialPort* port_ = nullptr;
   hi83::FrameAssembler assembler_;
-  hi83::TsUnwrapper unwrapper_;
+  hi83::TsUnwrapper unwrapper_;   // HI83 u64 us timestamps
+  hi83::TsUnwrap32 unwrap_ms_;    // HI91 u32 ms timestamps (factory default pkg)
   QByteArray pending_;
   bool saw_binary_ = false;
   QByteArray text_acc_;
