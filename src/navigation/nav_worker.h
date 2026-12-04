@@ -45,6 +45,7 @@ struct NavStartConfig {
   double g = 9.80665;
   double nominal_dt = 0.002;
   double max_dt = 0.1;   // gap beyond this invalidates the session
+  double position_tau = 0.5;  // V3 progressive-correction tau (s)
   QString source_name;   // "serial:<port>" or "csv:<path>" for the session log
 };
 Q_DECLARE_METATYPE(NavStartConfig)
@@ -91,6 +92,7 @@ class NavWorker : public QObject {
   void start(const NavStartConfig& cfg);
   void stop();   // end session: stop integration immediately, keep display
   void reset();  // clear session, back to Idle; new origin requires start()
+  void setTau(double tau);  // live progressive-correction tau (s)
   void onFrame(const FrameData& f);
   void onInputFinished();
 

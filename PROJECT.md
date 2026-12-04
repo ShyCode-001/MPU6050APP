@@ -52,7 +52,7 @@ HI04S2 输出的四元数仅用于显示、记录（fwq 列）与姿态对比，
 - **预积分批处理**（`navigationUpdateHz=50`）：名义状态（p_internal/v/R）仍逐帧 500Hz 传播（数学与原版一致），每帧计算实际 dt、累积离散转移 Φᵢ 与过程噪声 Qᵢ（`Φ_acc=ΦᵢΦ_acc`、`Q_acc=ΦᵢQ_accΦᵢᵀ+Qᵢ` 组合律，严格对应逐帧传播的乘积）；每约 20ms（`t-batchT0 ≥ 1/navHz−½·nominalDt`）在边界执行一次 P 更新，并按触发顺序应用期间排队的全部观测（ZUPT 0.01s 周期、ZARU/Gravity 0.05s 周期的触发信息在 500Hz 逐帧记录为 pending，边界处用当前状态计算残差后应用——不遗漏任何有效观测）。初始化帧本身是一个导航边界（与 legacy 语义一致）；数据末尾不足 20ms 的最后一批不 flush（会话结束丢弃）
 - **渐进位置修正**：ESKF 内部完整状态修正与协方差更新不改（`p += dx(0)` 照旧）；对外输出与内部分离 `p_output = p_internal − p_pending`。观测产生的位置修正 dp 累积入 `p_pending`，每个 50Hz 输出步按 `alpha = 1−exp(−dt_out/τ)` 释放（`p_pending *= 1−alpha`），τ=`positionCorrectionTau`（0.2/0.5/1.0 可配）；仅渐进释放观测修正，正常运动位移不过滤；`p_output` 不反馈进传播；初始化/复位/重新标定清空；静止时继续释放
 - **模型近似（如实记录）**：批处理将观测应用推迟到边界（≤20ms），P/增益路径与 legacy 逐帧交错应用存在差异——`navHz=500`（每帧 flush）与 legacy **逐位一致**（测试证明），navHz=50 时运动段瞬时偏差可达 ~0.25m（legacy 先打 ZUPT 大跳、batch 推迟），每个静止段被 ZUPT 拉回毫米级（flush 后静止边界偏差 2mm）；batch 观测残差用边界状态而非触发帧状态
-- 参数：`enableProgressiveCorrection=true`、`positionCorrectionTau=0.5`、`navigationUpdateHz=50`；`enableAhrsFeedback=false`（V2 反馈仍可用）；标定：QSettings 独立身份 `HI04S2_live/HI04S2_live`
+- 参数：`enableProgressiveCorrection=true`、`positionCorrectionTau=0.5`、`navigationUpdateHz=50`；上位机工具栏提供 **τ 下拉框（0.2/0.5/1.0 s，即时生效**，经导航线程队列应用，会话头记录开始时所选值）；`enableAhrsFeedback=false`（V2 反馈仍可用）；标定：QSettings 独立身份 `HI04S2_live/HI04S2_live`
 
 ## 4. 上位机功能（与原工程一致）
 
@@ -108,7 +108,6 @@ cmake --build build -j8
 | 尾段失效复现分析 | 083636 会话尾段约 5.6s 导航失效（σ 超 posSigmaMax），结合 P 诊断列复现确认 |
 | HI83 显式切换验证 | CHCenter 配置 HI83 输出后实测双包自动分派 |
 | F/Q 雅可比完善 | AHRS 反馈（若启用）纳入误差状态雅可比与过程噪声；批处理观测时机的严格线性化 |
-| τ 上位机界面切换 | τ/navHz 目前为编译期默认（0.5/50），可在 UI 增加参数控件 |
 
 ### 已知边界
 - `sendCommand` 文本命令通道保留但 HI04S2 输出配置（频率/模式/协议选择）需用 HiPNUC CHCenter 工具预先配置，本工程不做 HI 协议指令下发。

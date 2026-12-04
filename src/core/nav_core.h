@@ -87,6 +87,7 @@ class Navigator {
  double batchDt=0,lastBatchDt=0;
  // V3 progressive position correction state:
  V3 pOut=V3::Zero(),pPend=V3::Zero(),dpBatch=V3::Zero(),releasedBatch=V3::Zero();
+ double progTau_=.5; // live-tunable copy of c.positionCorrectionTau
  void detect(Row row){
   hist.push_back(row); while(hist.size()>1 && hist.front().t<row.t-c.window)hist.pop_front();
   V3 mean=V3::Zero(); double sq=0,w2=0; for(const auto& z:hist){mean+=z.a;sq+=z.a.squaredNorm();w2+=(z.w-bg0).squaredNorm();}
@@ -210,7 +211,7 @@ class Navigator {
   const double dtOut=std::max(1e-6,tNow-lastOutT);
   if(c.enableProgressiveCorrection){
    if(dtOut>=.5*c.nominalDt){ // sub-frame steps (e.g. the init boundary) release nothing
-    const double alpha=-std::expm1(-dtOut/c.positionCorrectionTau);
+    const double alpha=-std::expm1(-dtOut/progTau_);
     releasedBatch=pPend*alpha;
     pPend*=(1.-alpha);
    } else releasedBatch.setZero();
@@ -219,9 +220,13 @@ class Navigator {
   navDt=dtOut;lastOutT=tNow;batchT0=tNow;
  }
 public:
- explicit Navigator(Config cfg=Config{}):c(cfg){}
+ explicit Navigator(Config cfg=Config{}):c(cfg),progTau_(cfg.positionCorrectionTau){}
  void reset(){*this=Navigator(c);}
  const Config& config()const{return c;}
+ // Live-tunable progressive-correction time constant (safe: used only in the
+ // per-output release step; no propagation state depends on it).
+ void setProgressiveTau(double tau){progTau_=std::max(1e-3,tau);}
+ double progressiveTau()const{return progTau_;}
  bool isInvalid()const{return invalid;}
  bool isReady()const{return ready;}
  // A corrupt/saturated frame or major gap ends the valid navigation interval; only explicit reset restarts.

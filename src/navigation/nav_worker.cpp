@@ -52,6 +52,7 @@ void NavWorker::start(const NavStartConfig& c) {
   cfg_.g = c.g;
   cfg_.nominalDt = c.nominal_dt;
   cfg_.maxDt = c.max_dt;
+  cfg_.positionCorrectionTau = c.position_tau;
   cfg_.scale = c.calib.scale;
   cfg_.offset = c.calib.offset;
   nav_ = std::make_unique<Navigator>(cfg_);
@@ -101,6 +102,11 @@ void NavWorker::reset() {
     snap_.state = stateNameOf(state_);
     snap_.session = session_;
   }
+}
+
+void NavWorker::setTau(double tau) {
+  cfg_.positionCorrectionTau = tau;
+  if (nav_) nav_->setProgressiveTau(tau);
 }
 
 void NavWorker::invalidateSession(const QString& reason) {

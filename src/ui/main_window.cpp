@@ -51,6 +51,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   replay_thread_.start();
   rec_thread_.start();
 
+  // V3 progressive-correction tau: live, queued into the nav thread
+  connect(tau_combo_, &QComboBox::currentTextChanged, this, [this](const QString& t) {
+    if (nav_) QMetaObject::invokeMethod(nav_, "setTau", Qt::QueuedConnection,
+                                        Q_ARG(double, t.toDouble()));
+  });
+
   connect(this, &MainWindow::sigSerialStart, serial_, &SerialWorker::start);
   connect(this, &MainWindow::sigSerialStop, serial_, &SerialWorker::stop);
   connect(serial_, &SerialWorker::frameReady, this, &MainWindow::onRawFrame);  // raw tap
@@ -146,6 +152,11 @@ void MainWindow::buildUi() {
   connect(reset_btn_, &QPushButton::clicked, this, &MainWindow::onResetNav);
   record_check_ = new QCheckBox(QStringLiteral("记录CSV"), this);
   connect(record_check_, &QCheckBox::toggled, this, &MainWindow::onRecordToggled);
+  tau_combo_ = new QComboBox(this);
+  tau_combo_->addItems({QStringLiteral("0.2"), QStringLiteral("0.5"), QStringLiteral("1.0")});
+  tau_combo_->setCurrentText(QStringLiteral("0.5"));
+  tau_combo_->setToolTip(QStringLiteral("V3 渐进位置修正时间常数 τ (s)，即时生效"));
+  auto tau_label = new QLabel(QStringLiteral("τ:"), this);
   bar1->addWidget(port_combo_);
   bar1->addWidget(refresh_btn);
   bar1->addWidget(baud_combo_);
@@ -156,6 +167,9 @@ void MainWindow::buildUi() {
   bar1->addWidget(reset_btn_);
   bar1->addSpacing(12);
   bar1->addWidget(record_check_);
+  bar1->addSpacing(12);
+  bar1->addWidget(tau_label);
+  bar1->addWidget(tau_combo_);
   bar1->addStretch(1);
   root->addLayout(bar1);
 
@@ -274,6 +288,7 @@ void MainWindow::disconnectInputFromNav() {
 void MainWindow::onStartNav() {
   NavStartConfig cfg;
   cfg.calib = currentCalib();
+  cfg.position_tau = tau_combo_->currentText().toDouble();
   cfg.source_name = connect_btn_->isChecked()
                         ? QStringLiteral("serial:%1").arg(port_combo_->currentText())
                         : QStringLiteral("csv:%1").arg(replay_path_);
@@ -284,7 +299,7 @@ void MainWindow::onStartNav() {
     emit sigRecStart(record_path_,
                      QStringLiteral("session=%1 source=%2 calib=%3 scale=%4,%5,%6 offset=%7,%8,%9 "
                                     "algo=15D_PREINT_PROG_V3 navigation_update_hz=50 "
-                                    "position_correction_tau=0.5")
+                                    "position_correction_tau=%10")
                          .arg(nowTag(), cfg.source_name,
                               QString::fromStdString(cfg.calib.name))
                          .arg(cfg.calib.scale.x(), 0, 'f', 8)
@@ -292,7 +307,8 @@ void MainWindow::onStartNav() {
                          .arg(cfg.calib.scale.z(), 0, 'f', 8)
                          .arg(cfg.calib.offset.x(), 0, 'f', 8)
                          .arg(cfg.calib.offset.y(), 0, 'f', 8)
-                         .arg(cfg.calib.offset.z(), 0, 'f', 8));
+                         .arg(cfg.calib.offset.z(), 0, 'f', 8)
+                         .arg(tau_combo_->currentText()));
   }
   connectInputToNav();
   emit sigNavStart(cfg);
@@ -337,13 +353,14 @@ void MainWindow::onReplayStart() {
   selftest_ = false;
   NavStartConfig cfg;
   cfg.calib = currentCalib();
+  cfg.position_tau = tau_combo_->currentText().toDouble();
   cfg.source_name = QStringLiteral("csv:%1").arg(replay_path_);
   record_path_ = QStringLiteral("nav_session_%1.csv").arg(nowTag());
   if (record_check_->isChecked()) {
     recording_ = true;
     emit sigRecStart(record_path_, QStringLiteral("session=%1 replay=%2 algo=15D_PREINT_PROG_V3 "
-                                                  "navigation_update_hz=50 position_correction_tau=0.5")
-                                               .arg(nowTag(), replay_path_));
+                                                  "navigation_update_hz=50 position_correction_tau=%3")
+                                               .arg(nowTag(), replay_path_, tau_combo_->currentText()));
   }
   connectInputToNav();
   emit sigNavStart(cfg);

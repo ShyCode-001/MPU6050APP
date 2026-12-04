@@ -95,6 +95,7 @@ class MainWindow : public QMainWindow {
   QPushButton* replay_start_btn_ = nullptr;
   QPushButton* replay_stop_btn_ = nullptr;
   QComboBox* calib_combo_ = nullptr;
+  QComboBox* tau_combo_ = nullptr;   // V3 progressive-correction tau (0.2/0.5/1.0 s)
   QPushButton* sixface_btn_ = nullptr;
   QLabel* range_label_ = nullptr;
   AttitudeView* attitude_ = nullptr;
