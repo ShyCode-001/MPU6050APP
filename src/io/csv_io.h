@@ -51,6 +51,15 @@ struct CsvRow {
   double ahrs_fb[3] = {0};         // corrective gyro rate applied to propagation
   double ahrs_norm_err = 0;        // | |f1| - g |, 0 when step skipped or feature off
   double ahrs_angle_deg = 0;       // gravity-direction angle, 0 when step skipped or feature off
+  // V3 preintegration + progressive position correction diagnostics:
+  double p_int[3] = {0};           // ESKF internal position
+  double p_out3[3] = {0};          // progressively corrected output position
+  double p_pend[3] = {0};          // pending (not yet released) position corrections
+  double obs_dp3[3] = {0};         // position correction produced by observations at this nav update
+  double rel_dp3[3] = {0};         // position correction released at this output step
+  double imu_freq = 0, nav_freq = 0, out_freq = 0;
+  long long preint_frames = 0;
+  double preint_dt = 0, corr_tau = 0;
   int nav_valid = 0;
   std::string invalid_reason;
   std::string algo_version = "15D_ALL_LIVE";  // set per session by NavWorker

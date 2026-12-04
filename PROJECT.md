@@ -1,10 +1,10 @@
-# HI04S2_live — 纯六轴实时导航上位机（HiPNUC HI04S2 + 15 维 ESKF，V2 = 15D_ALL_AHRS_V2）
+# HI04S2_live — 纯六轴实时导航上位机（HiPNUC HI04S2 + 15 维 ESKF，V3 = 15D_PREINT_PROG_V3）
 
 基于已验证的 MPU6050APP_live 工程完整移植。保留全部上位机功能、线程架构、数据记录、轨迹显示与导航算法，仅将传感器通信层替换为 HiPNUC HI83 协议。
 
 - 参考源码：https://github.com/ShyCode-001/MPU6050APP/tree/dev
 - 独立工程：`HI04S2_live/`，不修改原 MPU6050APP_live 工程
-- 导航算法：V2 = `15D_ALL_AHRS_V2` = 原算法 + AHRS 连续姿态反馈（见第 3 节）；`nav_core_ref.h` 保留原始基线（与原工程逐字节一致），关闭 `enableAhrsFeedback` 时数值与原算法逐位一致
+- 导航算法：V3 = `15D_PREINT_PROG_V3` = 原算法 + IMU 预积分（50Hz 状态更新/位置输出）+ 渐进位置修正（见第 3 节）；`nav_core_ref.h` 保留原始 500Hz 基线（逐位可复现），`navigationUpdateHz<=0` 或关闭渐进修正可回到原始路径
 
 ## 1. 系统组成
 
@@ -16,7 +16,7 @@ HI04S2 (USB 串口, 921600 8N1)
         └─ FrameData (排队信号) ─┐
                                  ▼
         NavWorker (导航线程, 唯一算法入口 Navigator::push)
-        15维 ESKF + SHOE + ZUPT + ZARU + Gravity Update + 固定Q + AHRS姿态反馈
+        15维 ESKF + SHOE + ZUPT + ZARU + Gravity Update + 固定Q + IMU预积分(50Hz) + 渐进位置修正
         ├─ Recorder (记录线程, 排队信号, 不阻塞导航)
         └─ GUI 拉取 (40–60 Hz 批量快照, 永不把快照率当轨迹率)
 ```
@@ -44,25 +44,27 @@ HI04S2 (USB 串口, 921600 8N1)
 
 HI04S2 输出的四元数仅用于显示、记录（fwq 列）与姿态对比，**不作为 ESKF 观测**。bitmap 不含 QUAT 时 fwq 列填 0（`has_fq=false`）。
 
-## 3. 导航算法（V2 = 15D_ALL_AHRS_V2）
+## 3. 导航算法（V3 = 15D_PREINT_PROG_V3）
 
-`src/core/nav_core.h` 在原算法基础上增加 **AHRS 连续姿态反馈**（V2 唯一算法变更）：
+`src/core/nav_core.h` 在原算法基础上增加 **IMU 预积分（50Hz 批处理）** 与 **渐进位置修正**（V3 两项变更；V2 的 AHRS 反馈代码保留但默认关闭）：
 
-- 基础：15 维 ESKF（p v q bg ba）+ SHOE 静止检测 + ZUPT + ZARU + Gravity Update + 在线零偏估计，固定 Q、P0/R/观测阈值/更新频率原样保留
-- **AHRS 反馈**（`enableAhrsFeedback=true`，`ahrsGain=0.5`、`ahrsAccNormThreshold=0.15`、`ahrsAngleThresholdDeg=10`）：传播每帧用加计方向作连续重力方向观测，当 `| |f1|-g |<0.15` 且与预测重力夹角 <10° 时，以 `feedback = 2·gain·(accDir × gravityPred)` 修正传播角速度；纯传播内部修正，**不改 p/v、不加位置观测**
-- **模型近似（如实记录）**：反馈项改变传播模型，现有 F/Q 不再是新模型的严格线性化，且与 Gravity Update 复用加计信息（存在协方差过度收敛风险）；V2 刻意保留原 P0/Q/R 做实验，误差状态雅可比完善留待后续
-- `enableAhrsFeedback=false` 时传播与原算法**逐位一致**（test_nav 冻结基线覆盖）；`nav_core_ref.h` 为冻结原始基线
-- 标定参数：出厂标定 scale=(1,1,1)、offset=(0,0,0)；QSettings 独立身份 `HI04S2_live/HI04S2_live`，**不加载 MPU6050 工程的任何标定参数**
+- 基础：15 维 ESKF（p v q bg ba）+ SHOE 静止检测 + ZUPT + ZARU + Gravity Update + 在线零偏估计，固定 Q、P0/R/观测阈值原样保留；SHOE 仍以 500Hz 原始数据逐帧检测
+- **预积分批处理**（`navigationUpdateHz=50`）：名义状态（p_internal/v/R）仍逐帧 500Hz 传播（数学与原版一致），每帧计算实际 dt、累积离散转移 Φᵢ 与过程噪声 Qᵢ（`Φ_acc=ΦᵢΦ_acc`、`Q_acc=ΦᵢQ_accΦᵢᵀ+Qᵢ` 组合律，严格对应逐帧传播的乘积）；每约 20ms（`t-batchT0 ≥ 1/navHz−½·nominalDt`）在边界执行一次 P 更新，并按触发顺序应用期间排队的全部观测（ZUPT 0.01s 周期、ZARU/Gravity 0.05s 周期的触发信息在 500Hz 逐帧记录为 pending，边界处用当前状态计算残差后应用——不遗漏任何有效观测）。初始化帧本身是一个导航边界（与 legacy 语义一致）；数据末尾不足 20ms 的最后一批不 flush（会话结束丢弃）
+- **渐进位置修正**：ESKF 内部完整状态修正与协方差更新不改（`p += dx(0)` 照旧）；对外输出与内部分离 `p_output = p_internal − p_pending`。观测产生的位置修正 dp 累积入 `p_pending`，每个 50Hz 输出步按 `alpha = 1−exp(−dt_out/τ)` 释放（`p_pending *= 1−alpha`），τ=`positionCorrectionTau`（0.2/0.5/1.0 可配）；仅渐进释放观测修正，正常运动位移不过滤；`p_output` 不反馈进传播；初始化/复位/重新标定清空；静止时继续释放
+- **模型近似（如实记录）**：批处理将观测应用推迟到边界（≤20ms），P/增益路径与 legacy 逐帧交错应用存在差异——`navHz=500`（每帧 flush）与 legacy **逐位一致**（测试证明），navHz=50 时运动段瞬时偏差可达 ~0.25m（legacy 先打 ZUPT 大跳、batch 推迟），每个静止段被 ZUPT 拉回毫米级（flush 后静止边界偏差 2mm）；batch 观测残差用边界状态而非触发帧状态
+- 参数：`enableProgressiveCorrection=true`、`positionCorrectionTau=0.5`、`navigationUpdateHz=50`；`enableAhrsFeedback=false`（V2 反馈仍可用）；标定：QSettings 独立身份 `HI04S2_live/HI04S2_live`
 
 ## 4. 上位机功能（与原工程一致）
 
-姿态板、3D 轨迹（等比例/旋转缩放/三视图/无效段断线）、底部曲线、串口栏（921600 默认）、CSV 记录（记录线程不阻塞导航）、CSV 回放、六面标定对话框（实时采集反馈/完成状态/防漏面校验）、全量轨迹缓冲。
+姿态板、3D 轨迹（等比例/旋转缩放/三视图/无效段断线，显示 **p_output**）、底部曲线、串口栏（921600 默认）、CSV 记录（记录线程不阻塞导航，仍逐帧 500Hz 记录原始数据）、CSV 回放、六面标定对话框（实时采集反馈/完成状态/防漏面校验）、全量轨迹缓冲。
 
-CSV 格式与原工程兼容（seq/flags/ts/acc/gyr/状态位/fwq/导航结果），可直接互相回放对比。V2 差异：
+CSV 每帧仍记录 500Hz 原始 IMU；导航字段按最新可用值填写。相对原格式新增 21 列：
 
-- 新增 6 列：`ahrs_feedback_accepted,ahrs_feedback_x/y/z,ahrs_acc_norm_error,ahrs_gravity_angle_deg`
-- **修复 P00~P1414 协方差对角线日志**（此前恒为 0，现记录真实值）
-- 每行 `algo_version` 列（`15D_ALL_AHRS_V2` / 关闭反馈时 `15D_ALL_LIVE`）；会话头追加 `ahrs_gain/ahrs_acc_norm_threshold/ahrs_angle_threshold_deg`
+- `p_internal_x/y/z`（ESKF 内部位置）、`p_output_x/y/z`（渐进修正输出，与 GUI 轨迹一致；px,py,pz 列同样输出 p_output）、`p_pending_x/y/z`（未释放修正量）
+- `dp_x/y/z`（本次导航边界观测产生的位置修正）、`released_dp_x/y/z`（本次输出步释放的修正）
+- `imu_freq`（实际输入频率）、`nav_freq`/`output_freq`（实测导航/输出频率）、`preintegration_frames`/`preintegration_dt`（预积分批统计）
+- `position_correction_tau`；每行 `algo_version`：`15D_PREINT_PROG_V3`（批处理模式）/ `15D_ALL_AHRS_V2`（legacy+AHRS）/ `15D_ALL_LIVE`（legacy 原始）
+- 修复 P00~P1414 协方差对角线日志（V2 时完成）；观测触发帧 `*_trig=1` 且 acc/rej 均为 0 表示 pending（边界帧记录实际 acc/rej+nis+dp）
 
 ## 5. 编译与测试
 
@@ -74,8 +76,8 @@ cmake --build build -j8
 ./build/HI04S2APP            # 上位机（Qt6 Widgets + SerialPort）
 ```
 
-- `test_nav`：算法回归。冻结基线用例显式关闭 AHRS（与参考逐位一致），新增 V2 用例：确定性、前缀因果性、诊断一致性、开/关轨迹差异、协方差日志激活检查
-- `replay`：CSV 回放 CLI，默认 AHRS 关（参考契约），`--ahrs` 开启 V2
+- `test_nav`：算法回归。冻结基线用例（`navigationUpdateHz=0` 显式关闭批处理）与参考逐位一致；V2 AHRS 用例（legacy 语义）保留；V3 新用例：确定性、前缀因果性、**navHz=500 与 legacy 逐位等价**、`pOutput==p−pPending` 边界不变量、批帧数 8~11、flush 后静止边界偏差 <3cm、Z 跳变下降检查、τ∈{0.2,0.5,1.0} 扫描
+- `replay`：CSV 回放 CLI；离线对比 harness（五配置×50Hz 采样指标）见 WORKLOG 2026-12-04 V3 节
 - GUI 离屏冒烟：`QT_QPA_PLATFORM=offscreen ./build/HI04S2APP` 运行稳定
 
 ## 6. 验收状态
@@ -94,15 +96,19 @@ cmake --build build -j8
 | **V2 AHRS 独立实验复现** | `nav_session_20261204_083636.csv` 从 t=3.368s 冻结零偏纯积分：原始 v_end=(0.04039,0.18301,−0.03437) 合 0.19054；AHRS v_end=(0.00846,0.01840,−0.03417) 合 0.03972，与方案表格逐位一致 |
 | **V2 完整 ESKF 集成验证** | 同一 CSV 全程回放：关 AHRS 末态与 GUI 会话记录**逐位一致**（dv=dp=0）；开 AHRS 末速合 0.19054→**0.04052**（漂移 ↓79%），峰值速度 0.2405→0.1885 m/s，观测计数 237/48/48 不变，反馈接受 6647 帧 |
 | **V2 回归测试** | test_protocol 11 组 ALL PASSED；test_nav PASS（冻结基线逐位一致 + V2 新用例全过）；编译 -Wall -Wextra 零警告；GUI xcb 启动正常 |
+| **V3 等价性证明** | `navigationUpdateHz=500`（每帧 flush）与 legacy 500Hz 路径**逐位一致**（max\|dp\|=0，test_nav 覆盖）；冻结基线（navHz=0）保持逐位一致 |
+| **V3 双文件五配置回放** | `093437`（21.5s）与 `100658`（29.1s）30×15cm 矩形，50Hz 采样统一评价：Z 跳变 legacy 15.18/15.35cm → τ=0.5 **0.59/0.84cm（↓96.1%/↓94.5%，>90% 目标达成）**，τ=0.2 ↓91%/↓88%，τ=1.0 ↓98%/↓97%；XY 闭合误差 1.73→1.81cm、3.42→3.28cm（不破坏）；预积分批 navHz≈50.0、批帧 10~11；单帧耗时 ~14µs |
+| **V3 回归测试** | test_protocol 11 组 ALL PASSED；test_nav PASS（含 V3 全部新用例）；-Wall -Wextra 零警告；GUI xcb 启动正常（p_output 轨迹） |
 
 ### 待办（可选）
 | 项 | 方法 |
 |---|---|
-| 六面标定真机实测 | 用改进后的六面标定对话框对 HI04S2 实测（当前仍为出厂标定 1/0） |
-| 定位精度评估 | 更长路径（矩形/往返）验证 SHOE+ZUPT 闭环误差，`tools/metrics.py` 出顶点/闭合指标 |
-| 尾段失效复现分析 | 083636 会话尾段约 5.6s 导航失效（σ 超 posSigmaMax），结合新 P 诊断列复现确认 |
+| 真实垂直移动测试 | 真机采集纯 Z 轴升降数据，确认渐进修正未抑制正常 Z 位移（离线已确认仅观测修正被渐进释放，运动位移直接通过） |
+| 长路径精度评估 | 更长路径（矩形/往返）验证 SHOE+ZUPT 闭环误差 |
+| 尾段失效复现分析 | 083636 会话尾段约 5.6s 导航失效（σ 超 posSigmaMax），结合 P 诊断列复现确认 |
 | HI83 显式切换验证 | CHCenter 配置 HI83 输出后实测双包自动分派 |
-| F/Q 雅可比完善 | 将 AHRS 反馈纳入误差状态雅可比与过程噪声，消除第 3 节所述模型近似 |
+| F/Q 雅可比完善 | AHRS 反馈（若启用）纳入误差状态雅可比与过程噪声；批处理观测时机的严格线性化 |
+| τ 上位机界面切换 | τ/navHz 目前为编译期默认（0.5/50），可在 UI 增加参数控件 |
 
 ### 已知边界
 - `sendCommand` 文本命令通道保留但 HI04S2 输出配置（频率/模式/协议选择）需用 HiPNUC CHCenter 工具预先配置，本工程不做 HI 协议指令下发。

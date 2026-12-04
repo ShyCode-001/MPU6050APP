@@ -70,6 +70,11 @@ const char* CsvRow::header() {
          "grav_trig,grav_acc,grav_rej,grav_nis,grav_dp_x,grav_dp_y,grav_dp_z,"
          "ahrs_feedback_accepted,ahrs_feedback_x,ahrs_feedback_y,ahrs_feedback_z,"
          "ahrs_acc_norm_error,ahrs_gravity_angle_deg,"
+         "p_internal_x,p_internal_y,p_internal_z,"
+         "p_output_x,p_output_y,p_output_z,"
+         "p_pending_x,p_pending_y,p_pending_z,"
+         "dp_x,dp_y,dp_z,released_dp_x,released_dp_y,released_dp_z,"
+         "imu_freq,nav_freq,output_freq,preintegration_frames,preintegration_dt,position_correction_tau,"
          "nav_valid,invalid_reason,algo_version";
 }
 
@@ -98,6 +103,13 @@ std::string CsvRow::toLine() const {
   app(numi(ahrs_accepted));
   app(num(ahrs_fb[0])); app(num(ahrs_fb[1])); app(num(ahrs_fb[2]));
   app(num(ahrs_norm_err)); app(num(ahrs_angle_deg));
+  for (double x : p_int) app(num(x));
+  for (double x : p_out3) app(num(x));
+  for (double x : p_pend) app(num(x));
+  for (double x : obs_dp3) app(num(x));
+  for (double x : rel_dp3) app(num(x));
+  app(num(imu_freq)); app(num(nav_freq)); app(num(out_freq));
+  app(numi(preint_frames)); app(num(preint_dt)); app(num(corr_tau));
   app(numi(nav_valid));
   s += invalid_reason.empty() ? "-" : invalid_reason;
   s += ',' + algo_version;

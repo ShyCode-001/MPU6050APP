@@ -283,8 +283,8 @@ void MainWindow::onStartNav() {
     recording_ = true;
     emit sigRecStart(record_path_,
                      QStringLiteral("session=%1 source=%2 calib=%3 scale=%4,%5,%6 offset=%7,%8,%9 "
-                                    "algo=15D_ALL_AHRS_V2 ahrs_gain=0.5 ahrs_acc_norm_threshold=0.15 "
-                                    "ahrs_angle_threshold_deg=10")
+                                    "algo=15D_PREINT_PROG_V3 navigation_update_hz=50 "
+                                    "position_correction_tau=0.5")
                          .arg(nowTag(), cfg.source_name,
                               QString::fromStdString(cfg.calib.name))
                          .arg(cfg.calib.scale.x(), 0, 'f', 8)
@@ -341,8 +341,8 @@ void MainWindow::onReplayStart() {
   record_path_ = QStringLiteral("nav_session_%1.csv").arg(nowTag());
   if (record_check_->isChecked()) {
     recording_ = true;
-    emit sigRecStart(record_path_, QStringLiteral("session=%1 replay=%2 algo=15D_ALL_AHRS_V2 "
-                                                  "ahrs_gain=0.5 ahrs_acc_norm_threshold=0.15 ahrs_angle_threshold_deg=10")
+    emit sigRecStart(record_path_, QStringLiteral("session=%1 replay=%2 algo=15D_PREINT_PROG_V3 "
+                                                  "navigation_update_hz=50 position_correction_tau=0.5")
                                                .arg(nowTag(), replay_path_));
   }
   connectInputToNav();
@@ -563,7 +563,7 @@ void MainWindow::startSelfTest(const QString& csv_path) {
   if (qEnvironmentVariableIsSet("MPU_RECORD")) {
     recording_ = true;
     emit sigRecStart(QStringLiteral("reference/selftest_record.csv"),
-                     QStringLiteral("selftest=%1 algo=15D_ALL_AHRS_V2").arg(csv_path));
+                     QStringLiteral("selftest=%1 algo=15D_PREINT_PROG_V3").arg(csv_path));
   }
   emit sigReplayStart(csv_path, false, 1.0);
 }

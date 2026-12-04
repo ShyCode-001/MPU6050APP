@@ -245,6 +245,18 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
   row.ahrs_fb[2] = o.ahrsFeedback.z();
   row.ahrs_norm_err = o.ahrsNormErr;
   row.ahrs_angle_deg = o.ahrsAngleDeg;
+  row.p_int[0] = o.p.x(); row.p_int[1] = o.p.y(); row.p_int[2] = o.p.z();
+  row.p_out3[0] = o.pOutput.x(); row.p_out3[1] = o.pOutput.y(); row.p_out3[2] = o.pOutput.z();
+  row.p_pend[0] = o.pPending.x(); row.p_pend[1] = o.pPending.y(); row.p_pend[2] = o.pPending.z();
+  row.obs_dp3[0] = o.obsDp.x(); row.obs_dp3[1] = o.obsDp.y(); row.obs_dp3[2] = o.obsDp.z();
+  row.rel_dp3[0] = o.releasedDp.x(); row.rel_dp3[1] = o.releasedDp.y(); row.rel_dp3[2] = o.releasedDp.z();
+  row.nav_freq = row.out_freq = o.navDt > 0 ? 1.0 / o.navDt : 0.0;
+  row.preint_frames = o.preintFrames;
+  row.preint_dt = o.preintDt;
+  row.corr_tau = cfg_.positionCorrectionTau;
+  // displayed position = progressively corrected output (pOutput == internal p
+  // in legacy mode); velocity/attitude remain the internal ESKF state
+  row.p[0] = o.pOutput.x(); row.p[1] = o.pOutput.y(); row.p[2] = o.pOutput.z();
   row.sigma = o.sigma;
   row.score = o.score;
   row.stationary = o.stationary ? 1 : 0;
@@ -252,9 +264,11 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
                  ? double(arrival_win_.size()) /
                        std::max(0.001, arrival_win_.back() - arrival_win_.front())
                  : 0.0;
+  row.imu_freq = row.freq;
   for (const auto& lg : o.obs) {
     row.obs_triggered[lg.type] = 1;
     row.obs_nis[lg.type] = lg.nis;
+    if (lg.pending) continue;  // trigger bookkeeping only; result lands at the nav boundary
     if (lg.accepted) {
       row.obs_accepted[lg.type] = 1;
       row.obs_dp[lg.type][0] = lg.dp.x();
@@ -266,12 +280,15 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
   }
   row.nav_valid = (o.initialized && o.valid && state_ == State::Running) ? 1 : 0;
   row.invalid_reason = invalid_reason_.toStdString();
-  row.algo_version = cfg_.enableAhrsFeedback ? "15D_ALL_AHRS_V2" : "15D_ALL_LIVE";
+  row.algo_version = cfg_.navigationUpdateHz > 0 ? "15D_PREINT_PROG_V3"
+                     : (cfg_.enableAhrsFeedback ? "15D_ALL_AHRS_V2" : "15D_ALL_LIVE");
 
-  if (session_live && o.initialized) {
+  if (session_live && o.initialized && o.boundary) {
+    // V3: trajectory/plot points are fed at the 50Hz nav output boundaries
+    // only (o.boundary is always true in legacy 500Hz mode).
     TrajPoint tp;
     tp.t = o.t;
-    tp.p[0] = o.p.x(); tp.p[1] = o.p.y(); tp.p[2] = o.p.z();
+    tp.p[0] = o.pOutput.x(); tp.p[1] = o.pOutput.y(); tp.p[2] = o.pOutput.z();
     tp.valid = o.valid;
     PlotPoint pp;
     pp.t = o.t;
@@ -281,7 +298,7 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
     pp.cal[3] = f.gx; pp.cal[4] = f.gy; pp.cal[5] = f.gz;
     pp.lin[0] = o.lin.x(); pp.lin[1] = o.lin.y(); pp.lin[2] = o.lin.z();
     pp.v[0] = o.v.x(); pp.v[1] = o.v.y(); pp.v[2] = o.v.z();
-    pp.p[0] = o.p.x(); pp.p[1] = o.p.y(); pp.p[2] = o.p.z();
+    pp.p[0] = o.pOutput.x(); pp.p[1] = o.pOutput.y(); pp.p[2] = o.pOutput.z();
     pp.score = o.score;
     pp.sigma = o.sigma;
     pp.stationary = o.stationary;
@@ -301,7 +318,7 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
     snap_.t = o.t;
     snap_.sigma = o.sigma;
     snap_.score = o.score;
-    snap_.p[0] = o.p.x(); snap_.p[1] = o.p.y(); snap_.p[2] = o.p.z();
+    snap_.p[0] = o.pOutput.x(); snap_.p[1] = o.pOutput.y(); snap_.p[2] = o.pOutput.z();
     snap_.v[0] = o.v.x(); snap_.v[1] = o.v.y(); snap_.v[2] = o.v.z();
     snap_.lin[0] = o.lin.x(); snap_.lin[1] = o.lin.y(); snap_.lin[2] = o.lin.z();
     snap_.ba[0] = o.ba.x(); snap_.ba[1] = o.ba.y(); snap_.ba[2] = o.ba.z();

@@ -41,7 +41,8 @@ int main(int argc, char** argv) {
   std::printf("loaded %zu frames\n", data.size());
 
   Config cfg = Config::rectangleReference();
-  cfg.enableAhrsFeedback = false;  // V2 baseline: keep reference numerics identical
+  cfg.enableAhrsFeedback = false;  // V3 baseline: original ESKF
+  cfg.navigationUpdateHz = 0;      // legacy 500Hz per-frame path for the frozen baselines
 
   // 1) full run
   const std::vector<Output> full = runRange(data, 0, data.size(), cfg);
@@ -139,11 +140,14 @@ int main(int argc, char** argv) {
     (void)pre_gap;
   }
 
-  // 6) V2 AHRS feedback: on/off switch changes the trajectory, each variant is
-  //    deterministic and causally consistent; off == the reference baselines above.
+  // 6) V2 AHRS feedback (legacy 500Hz path): on/off switch changes the
+  //    trajectory, each variant is deterministic and causally consistent; off
+  //    == the reference baselines above.
   {
-    const std::vector<Output> on1 = runRange(data, 0, data.size(), Config::rectangleReference());
-    const std::vector<Output> on2 = runRange(data, 0, data.size(), Config::rectangleReference());
+    Config v2 = Config::rectangleReference();
+    v2.navigationUpdateHz = 0;
+    const std::vector<Output> on1 = runRange(data, 0, data.size(), [&] { Config c = v2; c.enableAhrsFeedback = true; return c; }());
+    const std::vector<Output> on2 = runRange(data, 0, data.size(), [&] { Config c = v2; c.enableAhrsFeedback = true; return c; }());
     const Output& lastOn = on1.back();
     std::printf("AHRS-on end p = %.8f %.8f %.8f  counts %d/%d/%d\n", lastOn.p.x(), lastOn.p.y(),
                 lastOn.p.z(), lastOn.accepted[0], lastOn.accepted[1], lastOn.accepted[2]);
@@ -167,7 +171,7 @@ int main(int argc, char** argv) {
       if (o.ahrsAccepted) CHECK(o.ahrsAngleDeg <= 10.0 + 1e-9);
     }
     // prefix causality of the AHRS-on run
-    const std::vector<Output> onPre = runRange(data, 0, K, Config::rectangleReference());
+    const std::vector<Output> onPre = runRange(data, 0, K, [&] { Config c = v2; c.enableAhrsFeedback = true; return c; }());
     double diffOn = 0;
     for (size_t i = 0; i < K; ++i) {
       for (int j = 0; j < 3; ++j) {
@@ -188,6 +192,111 @@ int main(int argc, char** argv) {
       for (int j = 0; j < 3; ++j) diffOff = std::max(diffOff, std::abs(full[i].v[j] - on1[i].v[j]));
     std::printf("AHRS on-vs-off max |dv| = %.4f m/s\n", diffOff);
     CHECK(diffOff > 1e-6);
+  }
+
+  // 7) V3 preintegration (50Hz) + progressive position correction:
+  //    determinism, causality, progressive-correction invariants, Z-jump
+  //    reduction vs the legacy path, tau sweep.
+  {
+    auto runV3 = [&](double tau) {
+      Config c3 = Config::rectangleReference();
+      c3.enableAhrsFeedback = false;
+      c3.navigationUpdateHz = 50;
+      c3.enableProgressiveCorrection = tau > 0;
+      if (tau > 0) c3.positionCorrectionTau = tau;
+      return runRange(data, 0, data.size(), c3);
+    };
+    const std::vector<Output> v3a = runV3(0.5);
+    const std::vector<Output> v3b = runV3(0.5);
+    // deterministic
+    CHECK(v3a.back().p == v3b.back().p && v3a.back().v == v3b.back().v);
+    // boundaries exist at ~50Hz and preintegration batches are non-trivial
+    long long boundaries = 0, preintMax = 0;
+    double navDtSum = 0;
+    for (const auto& o : v3a)
+      if (o.boundary) { boundaries++; navDtSum += o.navDt; preintMax = std::max(preintMax, (long long)o.preintFrames); }
+    std::printf("V3 boundaries=%lld mean nav dt=%.4f s max batch frames=%lld\n", boundaries,
+                boundaries ? navDtSum / boundaries : 0.0, preintMax);
+    CHECK(boundaries > 100);
+    CHECK(preintMax >= 8 && preintMax <= 14);  // ~10 frames per 20 ms at 500 Hz
+    // invariants on every boundary output: pOutput == p - pPending
+    double maxInv = 0;
+    for (const auto& o : v3a)
+      if (o.boundary)
+        maxInv = std::max(maxInv, (o.pOutput - (o.p - o.pPending)).cwiseAbs().maxCoeff());
+    CHECK(maxInv == 0.0);
+    std::printf("V3 pPending end = %.3e m\n", v3a.back().pPending.norm());
+    // equivalence proof: navHz=500 flushes every frame and must reproduce the
+    // legacy 500Hz path bit-for-bit (same arithmetic, same observation timing)
+    {
+      Config cEq = Config::rectangleReference();
+      cEq.navigationUpdateHz = 500;
+      const std::vector<Output> eq = runRange(data, 0, data.size(), cEq);
+      double dEq = 0;
+      for (size_t i = 0; i < full.size(); ++i)
+        dEq = std::max(dEq, (full[i].p - eq[i].p).norm());
+      std::printf("V3 navHz=500 vs legacy max |dp| = %.3e\n", dEq);
+      CHECK(dEq == 0.0);
+    }
+    // batch causality: prefix run == prefix of full run at boundaries
+    {
+      Config c3 = Config::rectangleReference();
+      c3.navigationUpdateHz = 50;
+      const std::vector<Output> pre = runRange(data, 0, K, c3);
+      double diffPre = 0;
+      for (size_t i = 0; i < K; ++i) {
+        CHECK(pre[i].boundary == v3a[i].boundary);
+        if (pre[i].boundary)
+          for (int j = 0; j < 3; ++j)
+            diffPre = std::max(diffPre, std::abs(pre[i].pOutput[j] - v3a[i].pOutput[j]));
+      }
+      std::printf("V3 prefix causality max |dp_out| = %.3e\n", diffPre);
+      CHECK(diffPre == 0.0);
+    }
+    // Z-jump comparison at 50Hz position samples: legacy (subsampled) vs V3
+    auto maxZjump50 = [](const std::vector<Output>& outs, bool legacy) {
+      double mz = 0;
+      size_t stride = legacy ? 10 : 1;
+      size_t seen = 0;
+      double lastZ = 0;
+      for (const auto& o : outs) {
+        if (legacy && ++seen % stride) continue;
+        if (!legacy && !o.boundary) continue;
+        const double z = o.pOutput.z();
+        mz = std::max(mz, std::abs(z - lastZ));
+        lastZ = z;
+      }
+      return mz;
+    };
+    const double zJumpLegacy = maxZjump50(full, true);
+    const double zJumpV3 = maxZjump50(v3a, false);
+    std::printf("V3 max Z jump @50Hz: legacy=%.4f m  v3(tau=.5)=%.4f m\n", zJumpLegacy, zJumpV3);
+    CHECK(zJumpV3 <= zJumpLegacy);
+    if (zJumpLegacy > 0.02) CHECK(zJumpV3 < 0.5 * zJumpLegacy);
+    // tau sweep: all variants finite; larger tau -> smaller max release
+    for (double tau : {0.2, 0.5, 1.0}) {
+      const std::vector<Output> v = runV3(tau);
+      CHECK(std::isfinite(v.back().p.z()) && std::isfinite(v.back().pOutput.z()));
+      const double jz = maxZjump50(v, false);
+      std::printf("  tau=%.1f maxZjump=%.4f m pEnd=(%.3f,%.3f,%.3f)\n", tau, jz, v.back().pOutput.x(),
+                  v.back().pOutput.y(), v.back().pOutput.z());
+      CHECK(std::isfinite(jz));
+    }
+    // internal state: deviations vs legacy are transient (batched observation
+    // timing defers observation snaps by up to one 20ms boundary). At flushed
+    // stationary boundaries the runs must agree closely (gain-path differences
+    // only); a hard whole-run bound would wrongly flag the deferred snaps.
+    double maxDpInt = 0, maxDpStatB = 0;
+    for (size_t i = 0; i < full.size(); ++i) {
+      const double d = (full[i].p - v3a[i].p).norm();
+      maxDpInt = std::max(maxDpInt, d);
+      if (v3a[i].boundary && v3a[i].stationary && full[i].stationary)
+        maxDpStatB = std::max(maxDpStatB, d);
+    }
+    std::printf("V3 internal vs legacy max |dp| = %.4f m (flushed stationary boundaries: %.4f m)\n",
+                maxDpInt, maxDpStatB);
+    CHECK(maxDpStatB < 0.03);  // ZUPT reconvergence keeps stationary agreement cm-level
+    CHECK(maxDpInt < 0.5);     // sanity bound for the transient deferred-snap divergence
   }
 
   std::printf(failures ? "test_nav FAILED (%d)\n" : "test_nav PASS\n", failures);
