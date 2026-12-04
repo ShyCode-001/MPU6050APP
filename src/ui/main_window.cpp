@@ -388,6 +388,7 @@ void MainWindow::onRawFrame(const FrameData& f) {
     if (now - capture_.start_ms >= 1000) {
       const Eigen::Vector3d mean = capture_.sum / std::max(1, capture_.n);
       face_means_[capture_.face] = mean;
+      face_done_[capture_.face] = true;
       faces_done_++;
       capture_.face = -1;
     } else {
@@ -405,27 +406,27 @@ void MainWindow::onSixFaceCalib() {
   std::vector<QLabel*> labels;
   for (int i = 0; i < 6; ++i) {
     labels.push_back(new QLabel(QStringLiteral("待采集"), &dlg));
-    labels.back()->setText(QStringLiteral("待采集"));
   }
   auto grid = new QGridLayout();
   for (int i = 0; i < 6; ++i) {
     auto b = new QPushButton(QString::fromUtf8(names[i]), &dlg);
     const int face = i;
-    connect(b, &QPushButton::clicked, this, [this, face, &labels, &dlg]() {
+    connect(b, &QPushButton::clicked, this, [this, face]() {
       if (!connect_btn_->isChecked()) {
-        QMessageBox::warning(&dlg, QStringLiteral("六面标定"), QStringLiteral("请先连接串口"));
+        QMessageBox::warning(this, QStringLiteral("六面标定"), QStringLiteral("请先连接串口"));
         return;
       }
       capture_.face = face;
       capture_.start_ms = QDateTime::currentMSecsSinceEpoch();
       capture_.sum.setZero();
       capture_.n = 0;
-      labels[face]->setText(QStringLiteral("采集中…"));
     });
     grid->addWidget(b, i, 0);
     grid->addWidget(labels[i], i, 1);
   }
   lay->addLayout(grid);
+  auto status = new QLabel(&dlg);
+  lay->addWidget(status);
   auto info = new QLabel(
       QStringLiteral("scale_i = 2g/(pos_i - neg_i);  核心用 offset_core = -scale*off"), &dlg);
   lay->addWidget(info);
@@ -434,7 +435,40 @@ void MainWindow::onSixFaceCalib() {
   connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
   lay->addWidget(bb);
   for (int i = 0; i < 6; ++i) labels[i]->setText(QStringLiteral("待采集"));
+
+  // Live capture feedback: onRawFrame runs outside this dialog and cannot
+  // touch labels, so poll the capture state at 100 ms instead. The mean is
+  // computed on frame arrival; the label only mirrors it here.
+  auto timer = new QTimer(&dlg);
+  connect(timer, &QTimer::timeout, this, [this, &labels, &status]() {
+    if (capture_.face >= 0) {
+      const double remain = 1.0 - (QDateTime::currentMSecsSinceEpoch() - capture_.start_ms) / 1000.0;
+      labels[capture_.face]->setText(
+          QStringLiteral("采集中… 剩余 %1 s (已采 %2 帧)")
+              .arg(remain, 0, 'f', 1)
+              .arg(capture_.n));
+    }
+    for (int i = 0; i < 6; ++i) {
+      if (face_done_[i] && capture_.face != i) {
+        labels[i]->setText(QStringLiteral("✓ 完成 (%1, %2, %3) m/s²")
+                               .arg(face_means_[i].x(), 0, 'f', 2)
+                               .arg(face_means_[i].y(), 0, 'f', 2)
+                               .arg(face_means_[i].z(), 0, 'f', 2));
+      }
+    }
+    status->setText(QStringLiteral("已采面数: %1 / 6").arg(faces_done_));
+  });
+  timer->start(100);
+
   if (dlg.exec() != QDialog::Accepted) return;
+  timer->stop();
+
+  if (faces_done_ < 6) {
+    QMessageBox::warning(this, QStringLiteral("六面标定"),
+                         QStringLiteral("还有 %1 个面未完成采集, 请全部采集后再应用标定")
+                             .arg(6 - faces_done_));
+    return;
+  }
 
   SixFaceSamples s;
   // face order: 0:+X up, 1:-X up, 2:+Y up, 3:-Y up, 4:+Z up, 5:-Z up

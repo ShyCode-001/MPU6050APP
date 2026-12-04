@@ -117,6 +117,7 @@ class MainWindow : public QMainWindow {
     int n = 0;
   } capture_;
   Eigen::Vector3d face_means_[6];
+  bool face_done_[6] = {false, false, false, false, false, false};
   int faces_done_ = 0;
   mpu::CalibParams custom_calib_;
   bool has_custom_calib_ = false;
