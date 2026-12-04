@@ -1,6 +1,8 @@
 // Causal CSV replay CLI: same contract as the reference harness
 // (tools/replay.cpp): input CSV with ts_us,ax..gz (+ flags, must be 0),
-// writes the per-frame 15D_ALL_LIVE estimate stream.
+// writes the per-frame 15D estimate stream. Default runs the V2 baseline
+// (AHRS feedback off, numerically identical to 15D_ALL_LIVE); pass --ahrs
+// as the third argument to enable the V2 AHRS continuous attitude feedback.
 #include "core/nav_core.h"
 
 #include <fstream>
@@ -14,10 +16,11 @@
 #include "io/csv_io.h"
 
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::cerr << "usage: replay input.csv output.csv\n";
+  if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--ahrs")) {
+    std::cerr << "usage: replay input.csv output.csv [--ahrs]\n";
     return 1;
   }
+  const bool ahrs = argc == 4;
   std::vector<mpu::RawSample> data;
   std::string err;
   if (!mpu::loadRawCsv(argv[1], data, err)) {
@@ -38,7 +41,9 @@ int main(int argc, char** argv) {
   out << std::setprecision(17)
       << "time_s,initialized,stationary,score,px,py,pz,vx,vy,vz,qw,qx,qy,qz,"
          "ba_x,ba_y,ba_z,bg_x,bg_y,bg_z,sigma,valid,zupt_count,zaru_count,gravity_count\n";
-  mpu::Navigator nav(mpu::Config::rectangleReference());
+  mpu::Config cfg = mpu::Config::rectangleReference();
+  cfg.enableAhrsFeedback = ahrs;
+  mpu::Navigator nav(cfg);
   mpu::Output o;
   for (const auto& s : data) {
     mpu::Sample x;

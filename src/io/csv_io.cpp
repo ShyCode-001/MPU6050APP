@@ -68,6 +68,8 @@ const char* CsvRow::header() {
          "zupt_trig,zupt_acc,zupt_rej,zupt_nis,zupt_dp_x,zupt_dp_y,zupt_dp_z,"
          "zaru_trig,zaru_acc,zaru_rej,zaru_nis,zaru_dp_x,zaru_dp_y,zaru_dp_z,"
          "grav_trig,grav_acc,grav_rej,grav_nis,grav_dp_x,grav_dp_y,grav_dp_z,"
+         "ahrs_feedback_accepted,ahrs_feedback_x,ahrs_feedback_y,ahrs_feedback_z,"
+         "ahrs_acc_norm_error,ahrs_gravity_angle_deg,"
          "nav_valid,invalid_reason,algo_version";
 }
 
@@ -93,9 +95,12 @@ std::string CsvRow::toLine() const {
     app(num(obs_nis[i]));
     app(num(obs_dp[i][0])); app(num(obs_dp[i][1])); app(num(obs_dp[i][2]));
   }
+  app(numi(ahrs_accepted));
+  app(num(ahrs_fb[0])); app(num(ahrs_fb[1])); app(num(ahrs_fb[2]));
+  app(num(ahrs_norm_err)); app(num(ahrs_angle_deg));
   app(numi(nav_valid));
   s += invalid_reason.empty() ? "-" : invalid_reason;
-  s += ",15D_ALL_LIVE";
+  s += ',' + algo_version;
   return s;
 }
 

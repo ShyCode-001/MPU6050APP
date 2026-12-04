@@ -46,8 +46,14 @@ struct CsvRow {
   int obs_triggered[3] = {0}, obs_accepted[3] = {0}, obs_rejected[3] = {0};
   double obs_nis[3] = {0};         // NIS of the attempt in this frame, NaN if none
   double obs_dp[3][3] = {{0}};     // position delta applied by accepted observation
+  // V2 AHRS feedback diagnostics of this frame's propagation step:
+  int ahrs_accepted = 0;
+  double ahrs_fb[3] = {0};         // corrective gyro rate applied to propagation
+  double ahrs_norm_err = 0;        // | |f1| - g |, 0 when step skipped or feature off
+  double ahrs_angle_deg = 0;       // gravity-direction angle, 0 when step skipped or feature off
   int nav_valid = 0;
   std::string invalid_reason;
+  std::string algo_version = "15D_ALL_LIVE";  // set per session by NavWorker
   double freq = 0;                 // measured input frequency at this frame
   static const char* header();
   std::string toLine() const;

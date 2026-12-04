@@ -84,7 +84,6 @@ void TrajectoryView::paintEvent(QPaintEvent*) {
 
   Projection pr;
   computeProjection(pr, QRectF(rect()));
-  const double unit = use_cm_ ? 100.0 : 1.0;
   const QString u = use_cm_ ? QStringLiteral("cm") : QStringLiteral("m");
 
   // axes through origin

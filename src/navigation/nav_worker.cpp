@@ -238,6 +238,13 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
   row.ba[0] = o.ba.x(); row.ba[1] = o.ba.y(); row.ba[2] = o.ba.z();
   row.bg[0] = o.bg.x(); row.bg[1] = o.bg.y(); row.bg[2] = o.bg.z();
   row.lin[0] = o.lin.x(); row.lin[1] = o.lin.y(); row.lin[2] = o.lin.z();
+  for (int i = 0; i < 15; ++i) row.pdiag[i] = o.pdiag[i];
+  row.ahrs_accepted = o.ahrsAccepted ? 1 : 0;
+  row.ahrs_fb[0] = o.ahrsFeedback.x();
+  row.ahrs_fb[1] = o.ahrsFeedback.y();
+  row.ahrs_fb[2] = o.ahrsFeedback.z();
+  row.ahrs_norm_err = o.ahrsNormErr;
+  row.ahrs_angle_deg = o.ahrsAngleDeg;
   row.sigma = o.sigma;
   row.score = o.score;
   row.stationary = o.stationary ? 1 : 0;
@@ -259,6 +266,7 @@ void NavWorker::processFrame(const FrameData& f, const Sample& s) {
   }
   row.nav_valid = (o.initialized && o.valid && state_ == State::Running) ? 1 : 0;
   row.invalid_reason = invalid_reason_.toStdString();
+  row.algo_version = cfg_.enableAhrsFeedback ? "15D_ALL_AHRS_V2" : "15D_ALL_LIVE";
 
   if (session_live && o.initialized) {
     TrajPoint tp;

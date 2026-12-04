@@ -1,11 +1,19 @@
 #pragma once
-// MPU6050APP_live navigation core.
-// Direct port of the verified reference core (MPU6050APP/core/nav_core.h,
-// algorithm 15D_ALL_LIVE). All math is kept numerically identical to the
-// reference; this copy only adds per-observation logging (type, NIS,
-// applied position delta, accepted flag) and const accessors required by
-// the product logging specification. The original reference copy is kept
-// beside this file as nav_core_ref.h for byte-level diffing.
+// HI04S2_live navigation core, algorithm 15D_ALL_AHRS_V2.
+// Base: verified reference core (nav_core_ref.h, algorithm 15D_ALL_LIVE),
+// plus per-observation logging (type, NIS, applied position delta, accepted
+// flag), const accessors and V2 AHRS continuous attitude feedback inside the
+// nominal-state propagation. With enableAhrsFeedback=false the propagation is
+// numerically identical to 15D_ALL_LIVE (covered by tests/test_nav baselines).
+// nav_core_ref.h stays frozen as the original baseline.
+//
+// V2 model note: the AHRS feedback term modifies the gyro rate used for
+// attitude propagation, so the stored error-state Jacobian F and process
+// noise Q are no longer the exact linearization of the new propagation model
+// (the feedback is not reflected in F/Q and reuses accelerometer information
+// also consumed by the Gravity Update). V2 keeps the original P0/Q/R on
+// purpose for experimentation; the exact Jacobian/covariance consistency is
+// deferred to a later revision.
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -28,6 +36,11 @@ struct Config {
  double rZupt=.02*.02,rZaru=.01*.01,rGravity=.15*.15;
  double maxDt=.1,posSigmaMax=1.;
  V3 scale=V3::Ones(),offset=V3::Zero(); // a_cal = scale.cwiseProduct(a_raw) + offset
+ // V2 AHRS continuous attitude feedback (propagation-internal gyro correction;
+ // no position/velocity observation). With enableAhrsFeedback=false the core is
+ // numerically identical to 15D_ALL_LIVE.
+ bool enableAhrsFeedback=true;
+ double ahrsGain=.5,ahrsAccNormThreshold=.15,ahrsAngleThresholdDeg=10.;
  static Config rectangleReference(){Config c;c.scale=V3(1.00592959,.99850965,.98512862);c.offset=V3(-.28288043,-.04802748,.03373420);return c;}
 };
 // Timestamps must already be unwrapped, monotonically increasing, in microseconds.
@@ -41,6 +54,11 @@ struct Output {
  int accepted[3]={0,0,0},rejected[3]={0,0,0};
  std::vector<ObsLog> obs;            // per-frame observation attempts (0..3 entries)
  uint64_t ts_us=0; double dt=0;      // bookkeeping filled by Navigator::push
+ double pdiag[15]={0};               // covariance diagonal (0 before initialization)
+ // V2 AHRS feedback diagnostics of this frame's propagation step (all zero
+ // when the step was skipped, i.e. the first post-init priming frame):
+ bool ahrsAccepted=false; V3 ahrsFeedback=V3::Zero();
+ double ahrsNormErr=0,ahrsAngleDeg=0; // | |f1|-g | and gravity-direction angle (computed even if rejected)
 };
 class Navigator {
  struct Row {double t; V3 a,w; bool stationary=false;};
@@ -49,6 +67,7 @@ class Navigator {
  double quietStart=-1,lastZ=-100,lastAux=-100,score=0; bool stationary=false;
  V3 p=V3::Zero(),v=V3::Zero(),ba=V3::Zero(),bg=V3::Zero(),bg0=V3::Zero();
  M3 R=M3::Identity(); M15 P=M15::Zero(); Row prev{}; Output last;
+ bool ahrsAccepted_=false; V3 ahrsFeedback_=V3::Zero(); double ahrsNormErr_=0,ahrsAngleDeg_=0;
  int counts[3]={0,0,0},rejects[3]={0,0,0};
  std::vector<ObsLog> curObs;
  void detect(Row row){
@@ -68,12 +87,34 @@ class Navigator {
   else R=u.z()>0?M3::Identity().eval():Eigen::AngleAxisd(std::acos(-1.),V3::UnitX()).toRotationMatrix();
   P.diagonal()<<1e-6,1e-6,1e-6,.005*.005,.005*.005,.005*.005,.005*.005,.005*.005,.05*.05,.05*.05,.05*.05,.05*.05,.005*.005,.005*.005,.005*.005;
   // Warm up the detector using only already collected initialization samples; no integration.
-  for(const auto& z:init)detect(z);init.clear();ready=true;
+  for(const auto& z:init)detect(z);
+  init.clear();ready=true;
  }
  void propagate(const Row& z){
   const double dt=z.t-prev.t; V3 f0=prev.a-ba,f1=z.a-ba,wm=.5*(prev.w+z.w)-bg;
-  M3 Rm=R*expSO3(wm*dt*.5),Rn=R*expSO3(wm*dt);
+  // V2 AHRS continuous attitude feedback: the accelerometer direction is used
+  // as a continuous gravity-direction observation to correct the gyro rate
+  // before attitude propagation. Purely propagation-internal; p/v are NOT
+  // touched here and no new observation is added. See the model note in the
+  // file header regarding F/Q consistency while the feedback is enabled.
+  V3 feedback=V3::Zero(); bool fbAccepted=false; double fbNormErr=0,fbAngleDeg=0;
+  if(c.enableAhrsFeedback){
+   const double norm=f1.norm();
+   if(norm>1e-6){
+    fbNormErr=std::abs(norm-c.g);
+    V3 gravityPred=R.transpose()*V3::UnitZ();
+    V3 accDirection=f1/norm;
+    double cosAngle=std::clamp(gravityPred.dot(accDirection),-1.,1.);
+    double angle=std::acos(cosAngle); fbAngleDeg=angle*180./std::acos(-1.);
+    if(fbNormErr<c.ahrsAccNormThreshold&&angle<c.ahrsAngleThresholdDeg*std::acos(-1.)/180.){
+     feedback=2.*c.ahrsGain*accDirection.cross(gravityPred);fbAccepted=true;
+    }
+   }
+  }
+  V3 wmCorrected=wm+feedback;
+  M3 Rm=R*expSO3(wmCorrected*dt*.5),Rn=R*expSO3(wmCorrected*dt);
   V3 aw=.5*(R*f0+Rn*f1)-c.g*V3::UnitZ();p+=v*dt+.5*aw*dt*dt;v+=aw*dt;R=Rn;
+  ahrsAccepted_=fbAccepted;ahrsFeedback_=feedback;ahrsNormErr_=fbNormErr;ahrsAngleDeg_=fbAngleDeg;
   M15 F=M15::Zero(),A=M15::Zero(),I=M15::Identity();
   F.block<3,3>(0,3)=M3::Identity();F.block<3,3>(3,6)=-Rm*skew(.5*(f0+f1));F.block<3,3>(3,9)=-Rm;
   F.block<3,3>(6,6)=-skew(wm);F.block<3,3>(6,12)=-M3::Identity();
@@ -126,6 +167,9 @@ public:
   }
   double frameDt=havePrev?z.t-prev.t:0.;
   prev=z;havePrev=true;Output o;o.initialized=true;o.t=z.t;o.stationary=stationary;o.score=score;o.p=p;o.v=v;o.ba=ba;o.bg=bg;o.lin=R*(z.a-ba)-c.g*V3::UnitZ();o.q=Eigen::Quaterniond(R).normalized();
+  for(int i=0;i<15;i++)o.pdiag[i]=P.diagonal()[i];
+  o.ahrsAccepted=ahrsAccepted_;o.ahrsFeedback=ahrsFeedback_;o.ahrsNormErr=ahrsNormErr_;o.ahrsAngleDeg=ahrsAngleDeg_;
+  ahrsAccepted_=false;ahrsFeedback_.setZero();ahrsNormErr_=0;ahrsAngleDeg_=0;
   double pmax=P.diagonal().head<3>().maxCoeff();o.sigma=std::sqrt(std::max(0.,pmax));o.valid=!invalid&&p.allFinite()&&v.allFinite()&&R.allFinite()&&P.allFinite()&&P.diagonal().minCoeff()>=0&&o.sigma<c.posSigmaMax;
   for(int i=0;i<3;i++){o.accepted[i]=counts[i];o.rejected[i]=rejects[i];}
   o.ts_us=s.ts;o.dt=frameDt;o.obs=curObs;last=o;return o;

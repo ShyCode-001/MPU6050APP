@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
   std::printf("loaded %zu frames\n", data.size());
 
   Config cfg = Config::rectangleReference();
+  cfg.enableAhrsFeedback = false;  // V2 baseline: keep reference numerics identical
 
   // 1) full run
   const std::vector<Output> full = runRange(data, 0, data.size(), cfg);
@@ -136,6 +137,57 @@ int main(int argc, char** argv) {
     CHECK(nav.isInvalid());
     CHECK(!o.valid);
     (void)pre_gap;
+  }
+
+  // 6) V2 AHRS feedback: on/off switch changes the trajectory, each variant is
+  //    deterministic and causally consistent; off == the reference baselines above.
+  {
+    const std::vector<Output> on1 = runRange(data, 0, data.size(), Config::rectangleReference());
+    const std::vector<Output> on2 = runRange(data, 0, data.size(), Config::rectangleReference());
+    const Output& lastOn = on1.back();
+    std::printf("AHRS-on end p = %.8f %.8f %.8f  counts %d/%d/%d\n", lastOn.p.x(), lastOn.p.y(),
+                lastOn.p.z(), lastOn.accepted[0], lastOn.accepted[1], lastOn.accepted[2]);
+    // deterministic
+    CHECK(lastOn.p == on2.back().p && lastOn.v == on2.back().v);
+    // the feedback must actually act on this moving dataset
+    long long accepted = 0;
+    double maxAbsFb = 0;
+    for (const auto& o : on1) {
+      if (o.ahrsAccepted) {
+        accepted++;
+        maxAbsFb = std::max(maxAbsFb, o.ahrsFeedback.cwiseAbs().maxCoeff());
+      }
+    }
+    std::printf("AHRS-on accepted frames=%lld max|feedback|=%.4f rad/s\n", accepted, maxAbsFb);
+    CHECK(accepted > 0);
+    CHECK(maxAbsFb > 0.0);
+    // diagnostics are consistent: feedback nonzero only when accepted
+    for (const auto& o : on1) {
+      CHECK(o.ahrsAccepted == (o.ahrsFeedback.array().abs().maxCoeff() > 0.0));
+      if (o.ahrsAccepted) CHECK(o.ahrsAngleDeg <= 10.0 + 1e-9);
+    }
+    // prefix causality of the AHRS-on run
+    const std::vector<Output> onPre = runRange(data, 0, K, Config::rectangleReference());
+    double diffOn = 0;
+    for (size_t i = 0; i < K; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        diffOn = std::max(diffOn, std::abs(onPre[i].p[j] - on1[i].p[j]));
+        diffOn = std::max(diffOn, std::abs(onPre[i].v[j] - on1[i].v[j]));
+      }
+    }
+    std::printf("AHRS-on prefix causality max |dp|+|dv| = %.3e\n", diffOn);
+    CHECK(diffOn == 0.0);
+    // covariance diagonal logging is live (the V2 CSV fix)
+    bool pdiagLive = false;
+    for (const auto& o : on1)
+      if (o.initialized && o.pdiag[8] > 0.0) { pdiagLive = true; break; }
+    CHECK(pdiagLive);
+    // on differs from off on this dataset (sanity that the switch is wired)
+    double diffOff = 0;
+    for (size_t i = 0; i < full.size(); ++i)
+      for (int j = 0; j < 3; ++j) diffOff = std::max(diffOff, std::abs(full[i].v[j] - on1[i].v[j]));
+    std::printf("AHRS on-vs-off max |dv| = %.4f m/s\n", diffOff);
+    CHECK(diffOff > 1e-6);
   }
 
   std::printf(failures ? "test_nav FAILED (%d)\n" : "test_nav PASS\n", failures);
